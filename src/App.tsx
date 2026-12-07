@@ -1,0 +1,1164 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  BookOpen,
+  Pencil,
+  Zap,
+  Volume2,
+  VolumeX,
+  Trophy,
+  Users,
+  UserCheck,
+  Sparkles,
+  HeartHandshake,
+  KeyRound,
+  LogOut,
+} from 'lucide-react';
+import { LearnMode } from './components/LearnMode';
+import { PracticeMode } from './components/PracticeMode';
+import { QuizMode } from './components/QuizMode';
+import { BadgesModal } from './components/BadgesModal';
+import { TeacherDashboard } from './components/TeacherDashboard';
+import { ParentReportModal } from './components/ParentReportModal';
+import {
+  StudentProgress,
+  StarGiftItem,
+  loadProgress,
+  saveProgress,
+  resetProgressStorage,
+  DEFAULT_PROGRESS,
+} from './utils/storage';
+import { sound } from './utils/sound';
+
+type AppMode = 'learn' | 'practice' | 'quiz';
+
+export default function App() {
+  const [mode, setMode] = useState<AppMode>('learn');
+  const [practiceTargetTable, setPracticeTargetTable] = useState<number | null>(
+    null
+  );
+  const [progress, setProgress] = useState<StudentProgress>(() => loadProgress());
+  const [isBadgesOpen, setIsBadgesOpen] = useState<boolean>(false);
+  const [isTeacherOpen, setIsTeacherOpen] = useState<boolean>(false);
+  const [isParentOpen, setIsParentOpen] = useState<boolean>(false);
+
+  // Tokens held strictly in React state (never localStorage)
+  const [teacherToken, setTeacherToken] = useState<string | null>(null);
+  const [parentToken, setParentToken] = useState<string | null>(null);
+
+  // Student auth state: password (username/phone + password), 4-digit code, or register
+  const [loginMode, setLoginMode] = useState<'password' | 'code' | 'register'>(
+    'password'
+  );
+  const [loginIdentifierInput, setLoginIdentifierInput] = useState<string>('');
+  const [loginPasswordInput, setLoginPasswordInput] = useState<string>('');
+  const [studentCodeInput, setStudentCodeInput] = useState<string>('');
+  const [nameInput, setNameInput] = useState<string>('');
+  const [regIdentifierInput, setRegIdentifierInput] = useState<string>('');
+  const [regPasswordInput, setRegPasswordInput] = useState<string>('');
+  const [isEditingStudent, setIsEditingStudent] = useState<boolean>(
+    () => !loadProgress().studentId
+  );
+  const [isSettingCredentials, setIsSettingCredentials] = useState<boolean>(false);
+  const [setupIdentifierInput, setSetupIdentifierInput] = useState<string>('');
+  const [setupPasswordInput, setSetupPasswordInput] = useState<string>('');
+  const [setupSaving, setSetupSaving] = useState<boolean>(false);
+  const [setupMessage, setSetupMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [authSaving, setAuthSaving] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string>('');
+  const [syncNotice, setSyncNotice] = useState<string>('');
+  const [issuedCodesBanner, setIssuedCodesBanner] = useState<{
+    studentCode: string;
+    parentCode: string;
+  } | null>(null);
+
+  const lastActivityRef = useRef<string>('');
+
+  useEffect(() => {
+    sound.setMuted(progress.muted);
+    saveProgress(progress);
+  }, [progress]);
+
+  const syncToServer = useCallback(
+    async (nextProgress: StudentProgress, activityNote?: string) => {
+      if (!nextProgress.studentId || !nextProgress.studentToken) return;
+      try {
+        const res = await fetch('/api/student/progress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            studentId: nextProgress.studentId,
+            studentToken: nextProgress.studentToken,
+            name: nextProgress.studentName,
+            completedTables: nextProgress.completedTables,
+            tableCorrectCounts: nextProgress.tableCorrectCounts,
+            quizHighScore: nextProgress.quizHighScore,
+            quizBestStreak: nextProgress.quizBestStreak,
+            quizBestStars: nextProgress.quizBestStars,
+            totalCorrectAnswers: nextProgress.totalCorrectAnswers,
+            earnedStars: nextProgress.earnedStars,
+            totalStarsEarned: nextProgress.totalStarsEarned,
+            gamesPlayed: nextProgress.gamesPlayed,
+            activityNote: activityNote || '',
+          }),
+        });
+        if (res.ok) {
+          const serverData = (await res.json()) as {
+            earnedStars?: number;
+            teacherStars?: number;
+            parentStars?: number;
+            totalStarsEarned?: number;
+            starGifts?: StarGiftItem[];
+          };
+          if (typeof serverData.totalStarsEarned === 'number') {
+            setProgress((curr) => {
+              const nextTeacher = serverData.teacherStars ?? curr.teacherStars;
+              const nextParent = serverData.parentStars ?? curr.parentStars;
+              const nextEarned = Math.max(
+                curr.earnedStars,
+                serverData.earnedStars ?? curr.earnedStars
+              );
+              const nextTotal = nextEarned + nextTeacher + nextParent;
+              const nextGifts = Array.isArray(serverData.starGifts)
+                ? serverData.starGifts
+                : curr.starGifts;
+              if (
+                curr.teacherStars === nextTeacher &&
+                curr.parentStars === nextParent &&
+                curr.totalStarsEarned === nextTotal &&
+                curr.starGifts.length === nextGifts.length
+              ) {
+                return curr;
+              }
+              return {
+                ...curr,
+                earnedStars: nextEarned,
+                teacherStars: nextTeacher,
+                parentStars: nextParent,
+                totalStarsEarned: nextTotal,
+                starGifts: nextGifts,
+              };
+            });
+          }
+        }
+      } catch {
+        // Offline / transient errors shouldn't block learning
+      }
+    },
+    []
+  );
+
+  // Refresh server-awarded stars on initial load if logged in
+  useEffect(() => {
+    if (progress.studentId && progress.studentToken) {
+      syncToServer(progress);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const applyStudentLoginResponse = (data: {
+    studentId?: string;
+    studentToken?: string;
+    name?: string;
+    studentCode?: string;
+    studentLogin?: string | null;
+    hasStudentPassword?: boolean;
+    progress?: {
+      completedTables: number[];
+      tableCorrectCounts: Record<number, number>;
+      quizHighScore: number;
+      quizBestStreak: number;
+      quizBestStars: number;
+      totalCorrectAnswers: number;
+      earnedStars?: number;
+      teacherStars?: number;
+      parentStars?: number;
+      totalStarsEarned: number;
+      starGifts?: StarGiftItem[];
+      gamesPlayed: number;
+    };
+  }) => {
+    sound.playCorrect();
+    const serverProg = data.progress;
+    const teacherStars = serverProg?.teacherStars || 0;
+    const parentStars = serverProg?.parentStars || 0;
+    const earnedStars =
+      typeof serverProg?.earnedStars === 'number'
+        ? serverProg.earnedStars
+        : Math.max(
+            0,
+            (serverProg?.totalStarsEarned || 0) - teacherStars - parentStars
+          );
+    setProgress((prev) => ({
+      ...prev,
+      studentId: data.studentId || null,
+      studentToken: data.studentToken || null,
+      studentName: data.name || '',
+      studentCode: data.studentCode || '',
+      studentLogin: data.studentLogin || '',
+      hasStudentPassword: Boolean(data.hasStudentPassword),
+      completedTables: serverProg?.completedTables || [],
+      tableCorrectCounts: serverProg?.tableCorrectCounts || {},
+      quizHighScore: serverProg?.quizHighScore || 0,
+      quizBestStreak: serverProg?.quizBestStreak || 0,
+      quizBestStars: serverProg?.quizBestStars || 0,
+      totalCorrectAnswers: serverProg?.totalCorrectAnswers || 0,
+      earnedStars,
+      teacherStars,
+      parentStars,
+      totalStarsEarned: earnedStars + teacherStars + parentStars,
+      starGifts: Array.isArray(serverProg?.starGifts) ? serverProg.starGifts : [],
+      gamesPlayed: serverProg?.gamesPlayed || 0,
+    }));
+    setLoginIdentifierInput('');
+    setLoginPasswordInput('');
+    setStudentCodeInput('');
+    setIssuedCodesBanner(null);
+    setIsEditingStudent(false);
+    setIsSettingCredentials(false);
+    setSetupMessage(null);
+    setSyncNotice('Сайн уу! Чиний бүх явц багш болон эцэг эхэд харагдана.');
+    window.setTimeout(() => setSyncNotice(''), 3500);
+  };
+
+  const handleStudentPasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedId = loginIdentifierInput.trim();
+    const cleanedPw = loginPasswordInput.trim();
+    if (cleanedId.length < 2 || cleanedPw.length < 4) {
+      setAuthError('Нэвтрэх нэр (эсвэл утас) болон 4+ тэмдэгттэй нууц үгээ оруулаарай.');
+      return;
+    }
+
+    setAuthError('');
+    setAuthSaving(true);
+    try {
+      const res = await fetch('/api/student/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanedId, password: cleanedPw }),
+      });
+      const data = (await res.json()) as {
+        studentId?: string;
+        studentToken?: string;
+        name?: string;
+        studentCode?: string;
+        studentLogin?: string | null;
+        hasStudentPassword?: boolean;
+        progress?: {
+          completedTables: number[];
+          tableCorrectCounts: Record<number, number>;
+          quizHighScore: number;
+          quizBestStreak: number;
+          quizBestStars: number;
+          totalCorrectAnswers: number;
+          totalStarsEarned: number;
+          gamesPlayed: number;
+        };
+        error?: string;
+      };
+
+      if (!res.ok || !data.studentId || !data.studentToken) {
+        setAuthError(
+          data.error || 'Нэвтрэх нэр/утас эсвэл нууц үг буруу байна.'
+        );
+        return;
+      }
+
+      applyStudentLoginResponse(data);
+    } catch {
+      setAuthError('Сервертэй холбогдож чадсангүй.');
+    } finally {
+      setAuthSaving(false);
+    }
+  };
+
+  const handleStudentCodeLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = studentCodeInput.trim();
+    if (!/^\d{4,8}$/.test(cleaned)) {
+      setAuthError('Багшаас өгсөн 4 оронтой кодоо оруулаарай.');
+      return;
+    }
+
+    setAuthError('');
+    setAuthSaving(true);
+    try {
+      const res = await fetch('/api/student/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: cleaned }),
+      });
+      const data = (await res.json()) as {
+        studentId?: string;
+        studentToken?: string;
+        name?: string;
+        studentCode?: string;
+        studentLogin?: string | null;
+        hasStudentPassword?: boolean;
+        progress?: {
+          completedTables: number[];
+          tableCorrectCounts: Record<number, number>;
+          quizHighScore: number;
+          quizBestStreak: number;
+          quizBestStars: number;
+          totalCorrectAnswers: number;
+          totalStarsEarned: number;
+          gamesPlayed: number;
+        };
+        error?: string;
+      };
+
+      if (!res.ok || !data.studentId || !data.studentToken) {
+        setAuthError(data.error || 'Код буруу байна.');
+        return;
+      }
+
+      applyStudentLoginResponse(data);
+    } catch {
+      setAuthError('Сервертэй холбогдож чадсангүй.');
+    } finally {
+      setAuthSaving(false);
+    }
+  };
+
+  const handleSelfRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedName = nameInput.replace(/\s+/g, ' ').trim();
+    const cleanedId = regIdentifierInput.trim();
+    const cleanedPw = regPasswordInput.trim();
+
+    if (cleanedName.length < 2) {
+      setAuthError('Нэрээ дор хаяж 2 үсгээр бичээрэй.');
+      return;
+    }
+    if (cleanedId.length < 2) {
+      setAuthError('Нэвтрэх нэр эсвэл утасны дугаараа 2+ тэмдэгтээр оруулаарай.');
+      return;
+    }
+    if (cleanedPw.length < 4) {
+      setAuthError('Нууц үгээ дор хаяж 4 тэмдэгтээр зохиогоорой.');
+      return;
+    }
+
+    setAuthError('');
+    setAuthSaving(true);
+    try {
+      const res = await fetch('/api/student/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: cleanedName,
+          identifier: cleanedId,
+          password: cleanedPw,
+        }),
+      });
+      const data = (await res.json()) as {
+        studentId?: string;
+        studentToken?: string;
+        name?: string;
+        studentCode?: string;
+        parentCode?: string;
+        studentLogin?: string;
+        hasStudentPassword?: boolean;
+        error?: string;
+      };
+
+      if (!res.ok || !data.studentId || !data.studentToken) {
+        setAuthError(data.error || 'Бүртгэхэд алдаа гарлаа.');
+        return;
+      }
+
+      sound.playCorrect();
+      const updated: StudentProgress = {
+        ...DEFAULT_PROGRESS,
+        muted: progress.muted,
+        studentId: data.studentId,
+        studentToken: data.studentToken,
+        studentName: data.name || cleanedName,
+        studentCode: data.studentCode || '',
+        studentLogin: data.studentLogin || cleanedId,
+        hasStudentPassword: true,
+      };
+      setProgress(updated);
+      setNameInput('');
+      setRegIdentifierInput('');
+      setRegPasswordInput('');
+      setIsEditingStudent(false);
+      if (data.studentCode && data.parentCode) {
+        setIssuedCodesBanner({
+          studentCode: data.studentCode,
+          parentCode: data.parentCode,
+        });
+      }
+      await syncToServer(updated, 'Өөрийн нэрээр бүртгүүллээ');
+    } catch {
+      setAuthError('Сервертэй холбогдож чадсангүй.');
+    } finally {
+      setAuthSaving(false);
+    }
+  };
+
+  const handleSaveStudentCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!progress.studentId || !progress.studentToken) return;
+    const cleanedId = setupIdentifierInput.trim();
+    const cleanedPw = setupPasswordInput.trim();
+    if (cleanedId.length < 2 || cleanedPw.length < 4) {
+      setSetupMessage({
+        type: 'error',
+        text: 'Нэвтрэх нэр (эсвэл утас) 2+, нууц үг 4+ тэмдэгттэй байна.',
+      });
+      return;
+    }
+
+    setSetupSaving(true);
+    setSetupMessage(null);
+    try {
+      const res = await fetch('/api/student/credentials', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          studentId: progress.studentId,
+          studentToken: progress.studentToken,
+          identifier: cleanedId,
+          password: cleanedPw,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        studentLogin?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setSetupMessage({
+          type: 'error',
+          text: data.error || 'Хадгалахад алдаа гарлаа.',
+        });
+        return;
+      }
+      sound.playCorrect();
+      setProgress((prev) => ({
+        ...prev,
+        studentLogin: data.studentLogin || cleanedId,
+        hasStudentPassword: true,
+      }));
+      setSetupPasswordInput('');
+      setSetupMessage({
+        type: 'success',
+        text: `Амжилттай! Дараа нь "${data.studentLogin || cleanedId}" ба нууц үгээрээ орж болно.`,
+      });
+    } catch {
+      setSetupMessage({
+        type: 'error',
+        text: 'Сервертэй холбогдож чадсангүй.',
+      });
+    } finally {
+      setSetupSaving(false);
+    }
+  };
+
+  const handleStudentSignOut = () => {
+    sound.playPop();
+    setProgress((prev) => ({
+      ...DEFAULT_PROGRESS,
+      muted: prev.muted,
+    }));
+    setIssuedCodesBanner(null);
+    setIsSettingCredentials(false);
+    setSetupMessage(null);
+    setAuthError('');
+    setIsEditingStudent(true);
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !progress.muted;
+    sound.setMuted(nextMuted);
+    if (!nextMuted) {
+      sound.playPop();
+    }
+    setProgress((prev) => ({
+      ...prev,
+      muted: nextMuted,
+    }));
+  };
+
+  const handleSwitchMode = (nextMode: AppMode) => {
+    sound.playPop();
+    if (nextMode !== 'practice') {
+      setPracticeTargetTable(null);
+    }
+    setMode(nextMode);
+  };
+
+  const handleJumpToPracticeTable = useCallback((tableNum: number) => {
+    setPracticeTargetTable(tableNum);
+    setMode('practice');
+  }, []);
+
+  const handleToggleCompleteTable = useCallback(
+    (tableNum: number) => {
+      setProgress((prev) => {
+        const exists = prev.completedTables.includes(tableNum);
+        const nextCompleted = exists
+          ? prev.completedTables.filter((n) => n !== tableNum)
+          : [...prev.completedTables, tableNum].sort((a, b) => a - b);
+
+        const nextState: StudentProgress = {
+          ...prev,
+          completedTables: nextCompleted,
+        };
+        const note = exists
+          ? `${tableNum}-ийн хүрдийг дахин давтахаар боллоо`
+          : `${tableNum}-ийн хүрдийг цээжилсэн гэж тэмдэглэлээ ⭐`;
+        lastActivityRef.current = note;
+        syncToServer(nextState, note);
+        return nextState;
+      });
+    },
+    [syncToServer]
+  );
+
+  const handleRecordPracticeAnswer = useCallback(
+    (tableNum: number, isCorrect: boolean): boolean => {
+      if (!isCorrect) return false;
+
+      let newlyMastered = false;
+      setProgress((prev) => {
+        const currentCount = prev.tableCorrectCounts[tableNum] || 0;
+        const nextCount = currentCount + 1;
+        const alreadyCompleted = prev.completedTables.includes(tableNum);
+        const shouldComplete = !alreadyCompleted && nextCount >= 5;
+
+        if (shouldComplete) {
+          newlyMastered = true;
+        }
+
+        const nextState: StudentProgress = {
+          ...prev,
+          totalCorrectAnswers: prev.totalCorrectAnswers + 1,
+          tableCorrectCounts: {
+            ...prev.tableCorrectCounts,
+            [tableNum]: nextCount,
+          },
+          completedTables: shouldComplete
+            ? [...prev.completedTables, tableNum].sort((a, b) => a - b)
+            : prev.completedTables,
+        };
+
+        const note = shouldComplete
+          ? `${tableNum}-ийн хүрдийг дасгалаар бүрэн эзэмшлээ 🏅`
+          : `${tableNum}-ийн хүрдний дасгал зөв бодлоо`;
+        syncToServer(nextState, note);
+        return nextState;
+      });
+
+      return newlyMastered;
+    },
+    [syncToServer]
+  );
+
+  const handleEarnStars = useCallback(
+    (stars: number, reason: string) => {
+      if (stars <= 0) return;
+      setProgress((prev) => {
+        const nextEarned = prev.earnedStars + stars;
+        const nextState: StudentProgress = {
+          ...prev,
+          earnedStars: nextEarned,
+          totalStarsEarned: nextEarned + prev.teacherStars + prev.parentStars,
+        };
+        syncToServer(nextState, reason);
+        return nextState;
+      });
+    },
+    [syncToServer]
+  );
+
+  const handleFinishQuiz = useCallback(
+    (result: {
+      score: number;
+      bestStreak: number;
+      stars: number;
+      correctCount: number;
+    }): boolean => {
+      let brokeRecord = false;
+      setProgress((prev) => {
+        if (result.score > prev.quizHighScore) {
+          brokeRecord = true;
+        }
+        const nextEarned = prev.earnedStars + result.stars;
+        const nextState: StudentProgress = {
+          ...prev,
+          quizHighScore: Math.max(prev.quizHighScore, result.score),
+          quizBestStreak: Math.max(prev.quizBestStreak, result.bestStreak),
+          quizBestStars: Math.max(prev.quizBestStars, result.stars),
+          totalCorrectAnswers: prev.totalCorrectAnswers + result.correctCount,
+          earnedStars: nextEarned,
+          totalStarsEarned: nextEarned + prev.teacherStars + prev.parentStars,
+          gamesPlayed: prev.gamesPlayed + 1,
+        };
+        const note = `Хурдны тэмцээнд ${result.score} оноо (${result.stars} ⭐) авлаа`;
+        syncToServer(nextState, note);
+        return nextState;
+      });
+      return brokeRecord;
+    },
+    [syncToServer]
+  );
+
+  const handleResetProgress = () => {
+    const fresh = resetProgressStorage();
+    setProgress({
+      ...fresh,
+      muted: progress.muted,
+      studentId: progress.studentId,
+      studentToken: progress.studentToken,
+      studentName: progress.studentName,
+      studentCode: progress.studentCode,
+      studentLogin: progress.studentLogin,
+      hasStudentPassword: progress.hasStudentPassword,
+    });
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-[#EBF5FF] via-[#F9FCFF] to-[#FFFDF5] text-slate-800 flex flex-col">
+      {/* Cheerful Pastel Rainbow Accent Strip */}
+      <div className="h-2.5 w-full bg-gradient-to-r from-sky-400 via-amber-300 via-emerald-400 to-rose-400" />
+
+      {/* Header & Hero Area */}
+      <header className="relative overflow-hidden bg-gradient-to-b from-[#FFFFFF] via-[#F7FBFF] to-[#EFF7FF] border-b-2 border-sky-100">
+        {/* Subtle Decorative Vector Sun & Cloud Accents */}
+        <svg
+          aria-hidden="true"
+          className="hidden md:block pointer-events-none absolute -top-6 -left-6 w-40 h-40 text-amber-200/60"
+          viewBox="0 0 120 120"
+          fill="currentColor"
+        >
+          <circle cx="48" cy="48" r="28" />
+        </svg>
+        <svg
+          aria-hidden="true"
+          className="hidden md:block pointer-events-none absolute top-4 right-8 w-32 h-20 text-sky-100"
+          viewBox="0 0 160 90"
+          fill="currentColor"
+        >
+          <path d="M35 75h95a22 22 0 0 0 4-43.6A32 32 0 0 0 72 24a26 26 0 0 0-37 22A20 20 0 0 0 35 75z" />
+        </svg>
+
+        <div className="relative max-w-6xl mx-auto px-4 sm:px-6 pt-4 pb-6">
+          {/* Top Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div className="text-xs sm:text-sm font-bold text-slate-600 tabular-nums bg-white/95 border border-sky-100 rounded-xl px-3 py-1.5">
+              <span>Цээжилсэн: {progress.completedTables.length}/10</span>
+              <span className="mx-2 text-slate-300" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-amber-700 font-extrabold">
+                Од: {progress.totalStarsEarned} ⭐
+              </span>
+              <span className="mx-2 text-slate-300" aria-hidden="true">
+                ·
+              </span>
+              <span>Дээд оноо: {progress.quizHighScore} 🏆</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  sound.playPop();
+                  setIsParentOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 border-b-[3px] text-rose-900 hover:bg-rose-100 font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+              >
+                <HeartHandshake className="w-4 h-4 text-rose-500 shrink-0" />
+                <span>Эцэг эхийн булан</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sound.playPop();
+                  setIsTeacherOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 border-b-[3px] text-slate-800 hover:bg-slate-50 font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+              >
+                <Users className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Багшийн самбар</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sound.playPop();
+                  setIsBadgesOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-100 border border-amber-300 border-b-[3px] text-amber-950 hover:bg-amber-200 font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+              >
+                <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Миний амжилт</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-b-[3px] font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5 ${
+                  progress.muted
+                    ? 'bg-slate-100 border-slate-300 text-slate-600 hover:bg-slate-200'
+                    : 'bg-sky-100 border-sky-300 text-sky-900 hover:bg-sky-200'
+                }`}
+                aria-pressed={progress.muted}
+              >
+                {progress.muted ? (
+                  <>
+                    <VolumeX className="w-4 h-4 shrink-0" />
+                    <span>Дуу нээх</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-4 h-4 shrink-0" />
+                    <span>Дуу хаах</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Main Welcoming Title */}
+          <div className="text-center max-w-2xl mx-auto mb-5">
+            <h1 className="font-display text-3xl sm:text-5xl font-black text-slate-900 tracking-tight text-balance leading-tight">
+              🌟 2а ангийн Хүрдний ертөнц 🌟
+            </h1>
+            <p className="text-base sm:text-lg text-slate-600 font-semibold mt-2">
+              Хүрдээ хөгжилтэй аргаар цээжилцгээе!
+            </p>
+          </div>
+
+          {/* Student Login / Registration / Status Bar */}
+          <div className="max-w-2xl mx-auto mb-5">
+            {isEditingStudent ? (
+              <div className="bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 border-2 border-amber-300 rounded-3xl p-4 sm:p-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-2 font-display font-black text-amber-950 text-base">
+                    <KeyRound className="w-5 h-5 text-amber-600 shrink-0" />
+                    <span>Сурагч нэвтрэх</span>
+                  </div>
+
+                  {progress.studentId && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingStudent(false)}
+                      className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Болих
+                    </button>
+                  )}
+                </div>
+
+                {/* 3 Clear Auth Tabs */}
+                <div className="grid grid-cols-3 gap-1.5 bg-amber-100/80 p-1 rounded-xl mb-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playPop();
+                      setAuthError('');
+                      setLoginMode('password');
+                    }}
+                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer ${
+                      loginMode === 'password'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-amber-900/80 hover:text-slate-900'
+                    }`}
+                  >
+                    🔑 Нэр / Утас
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playPop();
+                      setAuthError('');
+                      setLoginMode('code');
+                    }}
+                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer ${
+                      loginMode === 'code'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-amber-900/80 hover:text-slate-900'
+                    }`}
+                  >
+                    🎫 4 оронтой код
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playPop();
+                      setAuthError('');
+                      setLoginMode('register');
+                    }}
+                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer ${
+                      loginMode === 'register'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-amber-900/80 hover:text-slate-900'
+                    }`}
+                  >
+                    ✨ Бүртгүүлэх
+                  </button>
+                </div>
+
+                {loginMode === 'password' && (
+                  <form
+                    onSubmit={handleStudentPasswordLogin}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5"
+                  >
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={loginIdentifierInput}
+                      onChange={(e) => setLoginIdentifierInput(e.target.value)}
+                      placeholder="Нэвтрэх нэр эсвэл утас (ж.нь: 99112233)"
+                      className="sm:col-span-5 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      maxLength={64}
+                      value={loginPasswordInput}
+                      onChange={(e) => setLoginPasswordInput(e.target.value)}
+                      placeholder="Нууц үг"
+                      className="sm:col-span-4 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={authSaving}
+                      className="sm:col-span-3 min-h-[46px] px-4 rounded-xl bg-amber-400 border-b-4 border-amber-600 text-slate-900 hover:bg-amber-300 font-display font-black text-base transition-colors cursor-pointer whitespace-nowrap active:translate-y-0.5"
+                    >
+                      {authSaving ? 'Шалгаж...' : 'Нэвтрэх 🚀'}
+                    </button>
+                  </form>
+                )}
+
+                {loginMode === 'code' && (
+                  <form
+                    onSubmit={handleStudentCodeLogin}
+                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+                  >
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={studentCodeInput}
+                      onChange={(e) => setStudentCodeInput(e.target.value)}
+                      placeholder="Багшаас өгсөн 4 оронтой код (ж.нь: 4821)"
+                      className="flex-1 min-h-[46px] px-4 rounded-xl border-2 border-amber-200 bg-white font-display text-lg font-extrabold tracking-widest text-slate-900 tabular-nums focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={authSaving}
+                      className="px-6 min-h-[46px] rounded-xl bg-amber-400 border-b-4 border-amber-600 text-slate-900 hover:bg-amber-300 font-display font-black text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+                    >
+                      {authSaving ? 'Шалгаж...' : 'Кодоор орох'}
+                    </button>
+                  </form>
+                )}
+
+                {loginMode === 'register' && (
+                  <form
+                    onSubmit={handleSelfRegister}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5"
+                  >
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="Өөрийн нэр (ж.нь: Анужин)"
+                      className="sm:col-span-4 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={regIdentifierInput}
+                      onChange={(e) => setRegIdentifierInput(e.target.value)}
+                      placeholder="Нэвтрэх нэр эсвэл утас"
+                      className="sm:col-span-3 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      maxLength={64}
+                      value={regPasswordInput}
+                      onChange={(e) => setRegPasswordInput(e.target.value)}
+                      placeholder="Нууц үг (4+)"
+                      className="sm:col-span-3 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={authSaving}
+                      className="sm:col-span-2 min-h-[46px] px-3 rounded-xl bg-emerald-500 border-b-4 border-emerald-700 text-white hover:bg-emerald-600 font-display font-black text-sm transition-colors cursor-pointer whitespace-nowrap active:translate-y-0.5"
+                    >
+                      {authSaving ? '...' : 'Үүсгэх'}
+                    </button>
+                  </form>
+                )}
+
+                {authError && (
+                  <p className="mt-2.5 text-xs font-semibold text-rose-700 bg-white border border-rose-200 rounded-xl px-3 py-2">
+                    {authError}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 border-2 border-emerald-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-emerald-950">
+                    <span className="text-xl" aria-hidden="true">
+                      🦉
+                    </span>
+                    <UserCheck className="w-4 h-4 text-emerald-600 shrink-0 hidden sm:block" />
+                    <span>
+                      Сайн уу,{' '}
+                      <strong className="font-display font-black">
+                        {progress.studentName}
+                      </strong>
+                      !
+                    </span>
+                    {progress.studentLogin ? (
+                      <span className="text-xs font-semibold text-emerald-800">
+                        · {progress.studentLogin}
+                      </span>
+                    ) : (
+                      progress.studentCode && (
+                        <span className="text-xs font-semibold text-emerald-800 tabular-nums">
+                          · Код: {progress.studentCode}
+                        </span>
+                      )
+                    )}
+                    <span className="hidden lg:inline-flex items-center gap-1 text-xs text-emerald-700">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {syncNotice || 'Өнөөдөр аль хүрдийг цээжлэх вэ?'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setSetupIdentifierInput(progress.studentLogin || '');
+                        setSetupPasswordInput('');
+                        setSetupMessage(null);
+                        setIsSettingCredentials((prev) => !prev);
+                      }}
+                      className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer px-2.5 py-1.5 rounded-lg border ${
+                        !progress.hasStudentPassword
+                          ? 'bg-amber-100 border-amber-300 text-amber-950 hover:bg-amber-200'
+                          : 'bg-white border-emerald-200 text-emerald-800 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>
+                        {progress.hasStudentPassword
+                          ? 'Нууц үг солих'
+                          : 'Нэвтрэх нэр, нууц үг хийх'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleStudentSignOut}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 hover:text-rose-700 cursor-pointer shrink-0 bg-white px-2.5 py-1.5 rounded-lg border border-emerald-200"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Солих</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Credential Setup Drawer for Logged-in Student */}
+                {isSettingCredentials && (
+                  <form
+                    onSubmit={handleSaveStudentCredentials}
+                    className="bg-white border-2 border-sky-200 rounded-2xl p-3.5 shadow-xs space-y-2.5 animate-pop"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-800">
+                        🔑 Өөрийн нэвтрэх нэр (эсвэл утасны дугаар) ба нууц үг тохируулах
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsSettingCredentials(false)}
+                        className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        Хаах
+                      </button>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={setupIdentifierInput}
+                        onChange={(e) => setSetupIdentifierInput(e.target.value)}
+                        placeholder="Нэвтрэх нэр эсвэл утас (ж.нь: 99112233)"
+                        className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:border-sky-400 focus:outline-none"
+                      />
+                      <input
+                        type="password"
+                        maxLength={64}
+                        value={setupPasswordInput}
+                        onChange={(e) => setSetupPasswordInput(e.target.value)}
+                        placeholder="Шинэ нууц үг (4+)"
+                        className="sm:w-44 min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:border-sky-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={setupSaving}
+                        className="px-4 min-h-[40px] rounded-xl bg-sky-500 text-white hover:bg-sky-600 font-display font-bold text-sm cursor-pointer whitespace-nowrap"
+                      >
+                        {setupSaving ? 'Хадгалж...' : 'Хадгалах'}
+                      </button>
+                    </div>
+                    {setupMessage && (
+                      <p
+                        className={`text-xs font-semibold px-3 py-1.5 rounded-lg ${
+                          setupMessage.type === 'success'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {setupMessage.text}
+                      </p>
+                    )}
+                  </form>
+                )}
+
+                {issuedCodesBanner && (
+                  <div className="bg-sky-50 border-2 border-sky-200 rounded-2xl px-4 py-2.5 text-xs sm:text-sm text-sky-950 flex flex-wrap items-center justify-between gap-2 animate-pop">
+                    <span>
+                      🎉 Бүртгэл үүслээ! <strong>Сурагчийн код: {issuedCodesBanner.studentCode}</strong> ·{' '}
+                      <strong>Эцэг эхийн код: {issuedCodesBanner.parentCode}</strong> (Эцэг эхдээ өгөөрэй!)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIssuedCodesBanner(null)}
+                      className="text-xs font-bold text-sky-700 hover:underline cursor-pointer"
+                    >
+                      Ойлголоо
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 3-Mode Navigation Bar */}
+          <nav
+            aria-label="Горим сонгох"
+            className="max-w-2xl mx-auto grid grid-cols-3 gap-2 sm:gap-3 p-1.5 bg-sky-100/90 border-2 border-sky-200 rounded-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('learn')}
+              className={`flex items-center justify-center gap-2 min-h-[52px] px-3 py-2.5 rounded-xl font-display font-black text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+                mode === 'learn'
+                  ? 'bg-sky-500 border-sky-700 text-white shadow-sm'
+                  : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
+              }`}
+              aria-current={mode === 'learn' ? 'page' : undefined}
+            >
+              <BookOpen className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <span className="truncate">Хүрд харах</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('practice')}
+              className={`flex items-center justify-center gap-2 min-h-[52px] px-3 py-2.5 rounded-xl font-display font-black text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+                mode === 'practice'
+                  ? 'bg-emerald-500 border-emerald-700 text-white shadow-sm'
+                  : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
+              }`}
+              aria-current={mode === 'practice' ? 'page' : undefined}
+            >
+              <Pencil className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <span className="truncate">Дасгал ажиллах</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('quiz')}
+              className={`flex items-center justify-center gap-2 min-h-[52px] px-3 py-2.5 rounded-xl font-display font-black text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+                mode === 'quiz'
+                  ? 'bg-amber-400 border-amber-600 text-slate-900 shadow-sm'
+                  : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
+              }`}
+              aria-current={mode === 'quiz' ? 'page' : undefined}
+            >
+              <Zap className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <span className="truncate">Хурдны тэмцээн</span>
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content Workspace */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        {mode === 'learn' && (
+          <LearnMode
+            completedTables={progress.completedTables}
+            onToggleCompleteTable={handleToggleCompleteTable}
+            onPracticeTable={handleJumpToPracticeTable}
+          />
+        )}
+
+        {mode === 'practice' && (
+          <PracticeMode
+            key={`practice-${practiceTargetTable ?? 'default'}`}
+            initialTable={practiceTargetTable}
+            completedTables={progress.completedTables}
+            tableCorrectCounts={progress.tableCorrectCounts}
+            totalStarsEarned={progress.totalStarsEarned}
+            onRecordAnswer={handleRecordPracticeAnswer}
+            onEarnStars={handleEarnStars}
+          />
+        )}
+
+        {mode === 'quiz' && (
+          <QuizMode
+            highScore={progress.quizHighScore}
+            bestStreak={progress.quizBestStreak}
+            onFinishQuiz={handleFinishQuiz}
+          />
+        )}
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="py-5 text-center text-xs text-slate-500">
+        2а анги · Өдөр бүр бага багаар давтаад хүрдний аварга болоорой! 🌟
+      </footer>
+
+      {/* Progress & Badges Modal */}
+      <BadgesModal
+        isOpen={isBadgesOpen}
+        onClose={() => setIsBadgesOpen(false)}
+        progress={progress}
+        onResetProgress={handleResetProgress}
+      />
+
+      {/* Teacher Dashboard Modal */}
+      <TeacherDashboard
+        isOpen={isTeacherOpen}
+        onClose={() => setIsTeacherOpen(false)}
+        teacherToken={teacherToken}
+        onSetTeacherToken={setTeacherToken}
+      />
+
+      {/* Parent Progress Report Modal */}
+      <ParentReportModal
+        isOpen={isParentOpen}
+        onClose={() => setIsParentOpen(false)}
+        parentToken={parentToken}
+        onSetParentToken={setParentToken}
+      />
+    </div>
+  );
+}

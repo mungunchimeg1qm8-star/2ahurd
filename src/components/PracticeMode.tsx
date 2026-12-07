@@ -1,0 +1,958 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Sparkles,
+  ArrowRight,
+  Lightbulb,
+  Send,
+  CheckCircle2,
+  Star,
+  Target,
+} from 'lucide-react';
+import {
+  ALL_TABLES,
+  CORE_TABLES,
+  ENCOURAGE_MESSAGE,
+  PRAISE_MESSAGES,
+  TABLE_THEMES,
+  generateChoices,
+  getRandomQuestion,
+} from '../data/tables';
+import { sound } from '../utils/sound';
+
+interface PracticeModeProps {
+  completedTables: number[];
+  tableCorrectCounts: Record<number, number>;
+  totalStarsEarned: number;
+  onRecordAnswer: (tableNum: number, isCorrect: boolean) => boolean;
+  onEarnStars: (stars: number, reason: string) => void;
+  initialTable?: number | null;
+}
+
+type TableFilter = 'core' | 'all' | number;
+type QuestionStyle = 'product' | 'missing' | 'truefalse' | 'compare';
+
+interface StarMission {
+  id: string;
+  title: string;
+  emoji: string;
+  desc: string;
+  tables: number[];
+  targetCount: number;
+  rewardStars: number;
+  styleMode: 'standard' | 'compare_tf';
+  cardColor: string;
+}
+
+const STAR_MISSIONS: StarMission[] = [
+  {
+    id: 'easy-warmup',
+    title: 'Хялбар халаалт',
+    emoji: '🌱',
+    desc: '2, 5, 10 хүрд · 5 бодлого',
+    tables: [2, 5, 10],
+    targetCount: 5,
+    rewardStars: 2,
+    styleMode: 'standard',
+    cardColor: 'bg-emerald-50 border-emerald-300 text-emerald-950',
+  },
+  {
+    id: 'mid-bee',
+    title: 'Дунд шатны сорил',
+    emoji: '🐝',
+    desc: '3, 4, 6 хүрд · 5 бодлого',
+    tables: [3, 4, 6],
+    targetCount: 5,
+    rewardStars: 2,
+    styleMode: 'standard',
+    cardColor: 'bg-amber-50 border-amber-300 text-amber-950',
+  },
+  {
+    id: 'rocket-hard',
+    title: 'Пуужин сорил',
+    emoji: '🚀',
+    desc: '7, 8, 9 хүрд · 5 бодлого',
+    tables: [7, 8, 9],
+    targetCount: 5,
+    rewardStars: 3,
+    styleMode: 'standard',
+    cardColor: 'bg-sky-50 border-sky-300 text-sky-950',
+  },
+  {
+    id: 'compare-quest',
+    title: 'Жиших ба Үнэн/Худал',
+    emoji: '⚖️',
+    desc: 'Бүх 2–9 хүрд · 6 бодлого',
+    tables: CORE_TABLES,
+    targetCount: 6,
+    rewardStars: 3,
+    styleMode: 'compare_tf',
+    cardColor: 'bg-rose-50 border-rose-300 text-rose-950',
+  },
+];
+
+interface BuiltProblem {
+  style: QuestionStyle;
+  a: number;
+  b: number;
+  answer: number;
+  choices: number[];
+  // For true/false
+  shownProduct: number;
+  isStatementTrue: boolean;
+  // For compare
+  rightA: number;
+  rightB: number;
+  compareSymbol: '<' | '=' | '>';
+}
+
+function generateMissingFactorChoices(targetFactor: number): number[] {
+  const candidates = new Set<number>([targetFactor]);
+  const offsets = [1, -1, 2, -2, 3, -3, 4, -4];
+  const shuffled = [...offsets].sort(() => Math.random() - 0.5);
+  for (const offset of shuffled) {
+    if (candidates.size >= 4) break;
+    const val = targetFactor + offset;
+    if (val >= 1 && val <= 10) {
+      candidates.add(val);
+    }
+  }
+  let fallback = 1;
+  while (candidates.size < 4) {
+    candidates.add(fallback);
+    fallback += 1;
+  }
+  return Array.from(candidates).sort(() => Math.random() - 0.5);
+}
+
+function buildProblem(
+  tables: number[],
+  style: QuestionStyle,
+  prevKey?: string
+): BuiltProblem {
+  const q = getRandomQuestion(tables, prevKey);
+  const rightQ = getRandomQuestion(tables);
+
+  // For true/false: 50% exact, 50% plausible distractor
+  const isStatementTrue = Math.random() < 0.5;
+  let shownProduct = q.answer;
+  if (!isStatementTrue) {
+    const distractors = generateChoices(q.a, q.b).filter((v) => v !== q.answer);
+    shownProduct = distractors[0] ?? q.answer + 2;
+  }
+
+  // For compare: sometimes make an equal pair for extra thinking!
+  let rightA = rightQ.a;
+  let rightB = rightQ.b;
+  if (Math.random() < 0.25) {
+    rightA = q.b;
+    rightB = q.a;
+  }
+  const leftVal = q.a * q.b;
+  const rightVal = rightA * rightB;
+  const compareSymbol: '<' | '=' | '>' =
+    leftVal < rightVal ? '<' : leftVal > rightVal ? '>' : '=';
+
+  const choices =
+    style === 'missing'
+      ? generateMissingFactorChoices(q.b)
+      : generateChoices(q.a, q.b);
+
+  return {
+    style,
+    a: q.a,
+    b: q.b,
+    answer: q.answer,
+    choices,
+    shownProduct,
+    isStatementTrue,
+    rightA,
+    rightB,
+    compareSymbol,
+  };
+}
+
+const CHOICE_BLOCK_COLORS = [
+  'bg-sky-50 border-sky-200 border-b-sky-300 text-sky-950 hover:bg-sky-100',
+  'bg-emerald-50 border-emerald-200 border-b-emerald-300 text-emerald-950 hover:bg-emerald-100',
+  'bg-amber-50 border-amber-200 border-b-amber-300 text-amber-950 hover:bg-amber-100',
+  'bg-rose-50 border-rose-200 border-b-rose-300 text-rose-950 hover:bg-rose-100',
+];
+
+export const PracticeMode: React.FC<PracticeModeProps> = ({
+  completedTables,
+  tableCorrectCounts,
+  totalStarsEarned,
+  onRecordAnswer,
+  onEarnStars,
+  initialTable,
+}) => {
+  const startingFilter: TableFilter =
+    typeof initialTable === 'number' && initialTable >= 1 && initialTable <= 10
+      ? initialTable
+      : 'core';
+  const [filter, setFilter] = useState<TableFilter>(startingFilter);
+  const [questionStyle, setQuestionStyle] = useState<QuestionStyle>('product');
+  const [activeMission, setActiveMission] = useState<StarMission | null>(null);
+  const [missionProgress, setMissionProgress] = useState<number>(0);
+  const [freeStarCounter, setFreeStarCounter] = useState<number>(0);
+
+  const [problem, setProblem] = useState<BuiltProblem>(() =>
+    buildProblem(
+      typeof startingFilter === 'number' ? [startingFilter] : CORE_TABLES,
+      'product'
+    )
+  );
+  const [typedAnswer, setTypedAnswer] = useState<string>('');
+  const [status, setStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
+  const [feedbackText, setFeedbackText] = useState<string>('');
+  const [wrongPicks, setWrongPicks] = useState<Array<number | string>>([]);
+  const [sessionCorrect, setSessionCorrect] = useState<number>(0);
+  const [sessionStreak, setSessionStreak] = useState<number>(0);
+  const [showVisualHint, setShowVisualHint] = useState<boolean>(false);
+  const [newlyMasteredTable, setNewlyMasteredTable] = useState<number | null>(
+    null
+  );
+  const [starRewardBanner, setStarRewardBanner] = useState<{
+    stars: number;
+    text: string;
+  } | null>(null);
+
+  const timeoutRef = useRef<number | null>(null);
+
+  const getAllowedTables = (
+    currentFilter: TableFilter,
+    mission: StarMission | null
+  ): number[] => {
+    if (mission) return mission.tables;
+    if (currentFilter === 'core') return CORE_TABLES;
+    if (currentFilter === 'all') return ALL_TABLES;
+    return [currentFilter];
+  };
+
+  const pickStyleForMission = (
+    mission: StarMission | null,
+    fallbackStyle: QuestionStyle
+  ): QuestionStyle => {
+    if (!mission) return fallbackStyle;
+    if (mission.styleMode === 'compare_tf') {
+      return Math.random() < 0.5 ? 'truefalse' : 'compare';
+    }
+    return Math.random() < 0.7 ? 'product' : 'missing';
+  };
+
+  const loadNextQuestion = (
+    currentFilter: TableFilter,
+    currentStyle: QuestionStyle,
+    mission: StarMission | null,
+    prevKey?: string
+  ) => {
+    if (timeoutRef.current) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    const nextStyle = pickStyleForMission(mission, currentStyle);
+    const nextProblem = buildProblem(
+      getAllowedTables(currentFilter, mission),
+      nextStyle,
+      prevKey
+    );
+    setProblem(nextProblem);
+    setTypedAnswer('');
+    setStatus('idle');
+    setFeedbackText('');
+    setWrongPicks([]);
+    setShowVisualHint(false);
+    setNewlyMasteredTable(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) {
+        window.clearTimeout(timeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleSelectFilter = (nextFilter: TableFilter) => {
+    sound.playPop();
+    setActiveMission(null);
+    setMissionProgress(0);
+    setStarRewardBanner(null);
+    setFilter(nextFilter);
+    loadNextQuestion(nextFilter, questionStyle, null);
+  };
+
+  const handleSelectStyle = (nextStyle: QuestionStyle) => {
+    sound.playPop();
+    setActiveMission(null);
+    setMissionProgress(0);
+    setStarRewardBanner(null);
+    setQuestionStyle(nextStyle);
+    loadNextQuestion(filter, nextStyle, null);
+  };
+
+  const handleStartMission = (mission: StarMission) => {
+    sound.playPop();
+    setActiveMission(mission);
+    setMissionProgress(0);
+    setStarRewardBanner(null);
+    loadNextQuestion(filter, questionStyle, mission);
+  };
+
+  const recordCorrectSuccess = () => {
+    sound.playCorrect();
+    const praise =
+      PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
+    setStatus('correct');
+    setFeedbackText(praise);
+    setSessionCorrect((c) => c + 1);
+    setSessionStreak((s) => s + 1);
+
+    const justMastered = onRecordAnswer(problem.a, true);
+    if (justMastered) {
+      setNewlyMasteredTable(problem.a);
+    }
+
+    if (activeMission) {
+      const nextStep = missionProgress + 1;
+      if (nextStep >= activeMission.targetCount) {
+        sound.playCelebrate();
+        onEarnStars(
+          activeMission.rewardStars,
+          `"${activeMission.title}" даалгавар биелүүлж +${activeMission.rewardStars} ⭐ авлаа`
+        );
+        setStarRewardBanner({
+          stars: activeMission.rewardStars,
+          text: `🎉 "${activeMission.title}" даалгавраа амжилттай дуусгаж +${activeMission.rewardStars} ⭐ од авлаа!`,
+        });
+        setMissionProgress(0);
+      } else {
+        setMissionProgress(nextStep);
+      }
+    } else {
+      const nextFree = freeStarCounter + 1;
+      if (nextFree >= 5) {
+        sound.playCelebrate();
+        onEarnStars(1, 'Дасгалаар 5 бодлого зөв бодож +1 ⭐ авлаа');
+        setStarRewardBanner({
+          stars: 1,
+          text: '⭐ 5 бодлого зөв бодсон тул +1 ⭐ од цуглууллаа!',
+        });
+        setFreeStarCounter(0);
+      } else {
+        setFreeStarCounter(nextFree);
+      }
+    }
+
+    const prevKey = `${problem.a}x${problem.b}`;
+    timeoutRef.current = window.setTimeout(() => {
+      setStarRewardBanner(null);
+      loadNextQuestion(filter, questionStyle, activeMission, prevKey);
+    }, 1500);
+  };
+
+  const recordWrongAttempt = (picked: number | string) => {
+    sound.playWrong();
+    setStatus('wrong');
+    setFeedbackText(ENCOURAGE_MESSAGE);
+    setSessionStreak(0);
+    if (!wrongPicks.includes(picked)) {
+      setWrongPicks((prev) => [...prev, picked]);
+    }
+    onRecordAnswer(problem.a, false);
+  };
+
+  const handleNumericPick = (chosenValue: number) => {
+    if (status === 'correct') return;
+    const expected = problem.style === 'product' ? problem.answer : problem.b;
+    if (chosenValue === expected) {
+      recordCorrectSuccess();
+    } else {
+      recordWrongAttempt(chosenValue);
+    }
+  };
+
+  const handleTrueFalsePick = (pickedTrue: boolean) => {
+    if (status === 'correct') return;
+    if (pickedTrue === problem.isStatementTrue) {
+      recordCorrectSuccess();
+    } else {
+      recordWrongAttempt(pickedTrue ? 'true' : 'false');
+    }
+  };
+
+  const handleComparePick = (symbol: '<' | '=' | '>') => {
+    if (status === 'correct') return;
+    if (symbol === problem.compareSymbol) {
+      recordCorrectSuccess();
+    } else {
+      recordWrongAttempt(symbol);
+    }
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number.parseInt(typedAnswer.trim(), 10);
+    if (Number.isNaN(parsed)) return;
+    handleNumericPick(parsed);
+  };
+
+  const theme = TABLE_THEMES[problem.a];
+  const currentTableCount =
+    typeof filter === 'number' ? tableCorrectCounts[filter] || 0 : null;
+  const isFilterMastered =
+    typeof filter === 'number' && completedTables.includes(filter);
+
+  const stepGoal = activeMission ? activeMission.targetCount : 5;
+  const stepDone = activeMission ? missionProgress : freeStarCounter;
+
+  return (
+    <div className="space-y-6">
+      {/* Star-Earning Missions Panel */}
+      <section className="bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 rounded-3xl border-2 border-amber-200 p-4 sm:p-5 shadow-sm space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Target className="w-5 h-5 text-amber-600 shrink-0" />
+            <h2 className="font-display text-lg sm:text-xl font-black text-amber-950">
+              Од цуглуулах даалгаврууд ⭐
+            </h2>
+          </div>
+
+          <div className="text-xs sm:text-sm font-bold text-amber-900 tabular-nums">
+            Нийт цуглуулсан: <span className="text-base font-black">{totalStarsEarned} ⭐</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {STAR_MISSIONS.map((m) => {
+            const isActive = activeMission?.id === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => handleStartMission(m)}
+                className={`text-left rounded-2xl border-2 border-b-4 p-3 transition-all cursor-pointer active:translate-y-0.5 ${
+                  isActive
+                    ? 'bg-white border-amber-500 ring-2 ring-amber-300 shadow-sm'
+                    : `${m.cardColor} hover:-translate-y-0.5`
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="font-display font-black text-sm sm:text-base flex items-center gap-1.5">
+                    <span>{m.emoji}</span>
+                    <span>{m.title}</span>
+                  </span>
+                  <span className="font-display font-black text-xs px-2 py-0.5 rounded-lg bg-amber-300 text-slate-900 shrink-0 tabular-nums">
+                    +{m.rewardStars} ⭐
+                  </span>
+                </div>
+                <p className="text-xs opacity-80 font-semibold">{m.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Live 5/6-Step Star Progress Strip */}
+        <div className="bg-white/95 border border-amber-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm font-bold text-slate-700">
+            {activeMission ? (
+              <span>
+                🎯 Идэвхтэй даалгавар:{' '}
+                <strong className="text-amber-900">{activeMission.title}</strong> ({stepDone}/{stepGoal})
+              </span>
+            ) : (
+              <span>
+                ⭐ 5 бодлого зөв бодоод <strong className="text-amber-700">+1 ⭐</strong> аваарай ({stepDone}/5)
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5" aria-label="Даалгаврын явц">
+            {Array.from({ length: stepGoal }).map((_, idx) => {
+              const filled = idx < stepDone;
+              return (
+                <span
+                  key={idx}
+                  className={`w-7 h-7 rounded-xl flex items-center justify-center text-sm transition-transform ${
+                    filled
+                      ? 'bg-amber-400 text-white scale-105 shadow-xs'
+                      : 'bg-slate-100 text-slate-300'
+                  }`}
+                >
+                  <Star
+                    className={`w-4 h-4 ${filled ? 'fill-white text-white' : ''}`}
+                  />
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Table & Question-Style Selector */}
+      <section className="bg-white rounded-3xl border-2 border-sky-100 p-4 sm:p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-800">
+            Эсвэл дуртай хүрд ба бодлогоо сонгоорой
+          </h2>
+          <div className="flex items-center gap-3 text-sm text-slate-600 tabular-nums">
+            <span>Зөв хариулт: {sessionCorrect}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-orange-600">
+              Дараалсан: {sessionStreak} 🔥
+            </span>
+          </div>
+        </div>
+
+        {/* 1-10 Individual + Mixed Filters */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => handleSelectFilter('core')}
+              className={`px-4 py-2 rounded-2xl font-display font-extrabold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-4 active:translate-y-0.5 ${
+                !activeMission && filter === 'core'
+                  ? 'bg-sky-500 border-sky-700 text-white shadow-sm'
+                  : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+              }`}
+            >
+              Бүх 2–9 хүрд
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectFilter('all')}
+              className={`px-4 py-2 rounded-2xl font-display font-extrabold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-4 active:translate-y-0.5 ${
+                !activeMission && filter === 'all'
+                  ? 'bg-emerald-500 border-emerald-700 text-white shadow-sm'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              1–10 бүгд
+            </button>
+          </div>
+
+          <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+            {ALL_TABLES.map((num) => {
+              const t = TABLE_THEMES[num];
+              const isActive = !activeMission && filter === num;
+              const isDone = completedTables.includes(num);
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => handleSelectFilter(num)}
+                  className={`min-h-[48px] px-2 py-1.5 rounded-2xl font-display font-black text-base tabular-nums transition-all cursor-pointer flex items-center justify-center gap-1 border-b-4 active:translate-y-0.5 ${
+                    isActive
+                      ? `${t.activeBg} ${t.activeText} border-transparent shadow-sm -translate-y-0.5`
+                      : `${t.surfaceBg} ${t.surfaceBorder} text-slate-800 hover:-translate-y-0.5`
+                  }`}
+                >
+                  <span className="text-sm" aria-hidden="true">
+                    {t.emoji}
+                  </span>
+                  <span>{num}</span>
+                  {isDone && <span className="text-xs">⭐</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 4 Question Type Switchers */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-slate-600">Бодлогын төрөл:</span>
+            <button
+              type="button"
+              onClick={() => handleSelectStyle('product')}
+              className={`px-3 py-1.5 rounded-xl font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer ${
+                !activeMission && questionStyle === 'product'
+                  ? 'bg-sky-500 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Үржвэр (4 × 6 = ?)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStyle('missing')}
+              className={`px-3 py-1.5 rounded-xl font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer ${
+                !activeMission && questionStyle === 'missing'
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Дутуу тоо (4 × ? = 24)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStyle('truefalse')}
+              className={`px-3 py-1.5 rounded-xl font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer ${
+                !activeMission && questionStyle === 'truefalse'
+                  ? 'bg-amber-400 text-slate-900'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Үнэн / Худал
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStyle('compare')}
+              className={`px-3 py-1.5 rounded-xl font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer ${
+                !activeMission && questionStyle === 'compare'
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Жиших (&lt; = &gt;)
+            </button>
+          </div>
+
+          {!activeMission && typeof filter === 'number' && (
+            <div className="text-sm text-slate-600">
+              <span>
+                {filter}-ийн хүрд:{' '}
+                <strong className="text-slate-900 tabular-nums">
+                  {Math.min(currentTableCount || 0, 5)}/5
+                </strong>
+              </span>
+              {isFilterMastered && (
+                <span className="ml-2 inline-flex items-center gap-1 font-semibold text-emerald-700">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Цээжилсэн
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Main Question Stage */}
+      <section className="max-w-2xl mx-auto bg-white rounded-3xl border-2 border-slate-200/80 overflow-hidden shadow-sm">
+        {/* Colored Multiplication Header Strip */}
+        <div
+          className={`${theme.headerGradient} px-6 py-3.5 flex items-center justify-between gap-3`}
+        >
+          <div className="flex items-center gap-2 text-sm font-display font-extrabold">
+            <span className="text-xl" aria-hidden="true">
+              {theme.emoji}
+            </span>
+            <span>{problem.a}-ийн хүрдний дасгал</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              sound.playPop();
+              setShowVisualHint((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 text-slate-800 hover:bg-white text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Lightbulb className="w-4 h-4 text-amber-500" />
+            <span>{showVisualHint ? 'Зураг нуух' : 'Зургаар харах'}</span>
+          </button>
+        </div>
+
+        <div className="p-6 sm:p-8">
+          {/* Equation Box */}
+          <div
+            key={`${problem.a}x${problem.b}-${problem.style}-${problem.rightA}x${problem.rightB}`}
+            className={`rounded-3xl border-2 p-6 sm:p-8 text-center mb-6 transition-colors ${
+              status === 'correct'
+                ? 'bg-emerald-50 border-emerald-300 animate-pop'
+                : status === 'wrong'
+                ? 'bg-rose-50 border-rose-200 animate-shake'
+                : `${theme.surfaceBg} ${theme.surfaceBorder}`
+            }`}
+          >
+            {problem.style === 'product' && (
+              <div className="font-display text-5xl sm:text-6xl font-black text-slate-900 tabular-nums tracking-tight">
+                {problem.a} × {problem.b} ={' '}
+                <span
+                  className={
+                    status === 'correct' ? 'text-emerald-600' : theme.textAccent
+                  }
+                >
+                  {status === 'correct' ? problem.answer : '?'}
+                </span>
+              </div>
+            )}
+
+            {problem.style === 'missing' && (
+              <div className="font-display text-5xl sm:text-6xl font-black text-slate-900 tabular-nums tracking-tight">
+                {problem.a} ×{' '}
+                <span
+                  className={
+                    status === 'correct' ? 'text-emerald-600' : theme.textAccent
+                  }
+                >
+                  {status === 'correct' ? problem.b : '?'}
+                </span>{' '}
+                = {problem.answer}
+              </div>
+            )}
+
+            {problem.style === 'truefalse' && (
+              <div className="space-y-1">
+                <div className="text-xs font-display font-bold text-slate-500">
+                  Энэ бодлого зөв үү?
+                </div>
+                <div className="font-display text-5xl sm:text-6xl font-black text-slate-900 tabular-nums tracking-tight">
+                  {problem.a} × {problem.b} = {problem.shownProduct}
+                </div>
+              </div>
+            )}
+
+            {problem.style === 'compare' && (
+              <div className="space-y-1">
+                <div className="text-xs font-display font-bold text-slate-500">
+                  Зөв тэмдгийг (&lt;, =, &gt;) сонгоорой
+                </div>
+                <div className="font-display text-3xl sm:text-5xl font-black text-slate-900 tabular-nums tracking-tight flex items-center justify-center gap-3 flex-wrap">
+                  <span>
+                    {problem.a} × {problem.b}
+                  </span>
+                  <span
+                    className={`w-12 h-12 rounded-2xl border-2 inline-flex items-center justify-center ${
+                      status === 'correct'
+                        ? 'bg-emerald-500 border-emerald-600 text-white'
+                        : 'bg-white border-sky-300 text-sky-600'
+                    }`}
+                  >
+                    {status === 'correct' ? problem.compareSymbol : '?'}
+                  </span>
+                  <span>
+                    {problem.rightA} × {problem.rightB}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Feedback Message */}
+            <div className="min-h-[36px] mt-4 flex items-center justify-center">
+              {status === 'correct' && (
+                <div className="inline-flex items-center gap-2 font-display text-xl sm:text-2xl font-extrabold text-emerald-700 animate-pop">
+                  <Sparkles className="w-6 h-6 text-amber-500 shrink-0" />
+                  <span>{feedbackText}</span>
+                </div>
+              )}
+              {status === 'wrong' && (
+                <p className="font-display text-lg sm:text-xl font-bold text-rose-700">
+                  {feedbackText}
+                </p>
+              )}
+              {status === 'idle' && (
+                <p className="text-sm sm:text-base text-slate-500">
+                  {problem.style === 'product'
+                    ? 'Зөв үржвэрийг сонгох эсвэл доор бичээрэй'
+                    : problem.style === 'missing'
+                    ? 'Асуултын тэмдгийн оронд тохирох тоог олоорой'
+                    : problem.style === 'truefalse'
+                    ? 'Зөв бол "Үнэн", буруу бол "Худал" дээр дараарай'
+                    : 'Хоёр илэрхийллийн аль нь их эсвэл тэнцүү болохыг сонгоорой'}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Optional Visual Hint */}
+          {showVisualHint && (
+            <div className="mb-6 bg-amber-50/70 border border-amber-200 rounded-2xl p-4 animate-pop">
+              <p className="text-xs font-semibold text-amber-900 text-center mb-2.5">
+                {`${problem.a} бүлэг тус бүрд ${problem.b} ${theme.itemLabel}:`}
+              </p>
+              <div className="flex flex-wrap gap-2 justify-center">
+                {Array.from({ length: problem.a }).map((_, gIdx) => (
+                  <div
+                    key={gIdx}
+                    className="bg-white border border-amber-200 rounded-xl px-2 py-1.5 flex flex-wrap gap-0.5 justify-center max-w-[120px]"
+                  >
+                    {Array.from({ length: problem.b }).map((__, iIdx) => (
+                      <span
+                        key={iIdx}
+                        className="text-base leading-none"
+                        aria-hidden="true"
+                      >
+                        {theme.emoji}
+                      </span>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Star Earned Celebration Banner */}
+          {starRewardBanner && (
+            <div className="mb-5 bg-gradient-to-r from-amber-100 via-yellow-100 to-orange-100 border-2 border-amber-300 rounded-2xl p-4 text-center font-display font-black text-amber-950 animate-pop">
+              {starRewardBanner.text}
+            </div>
+          )}
+
+          {/* Newly Mastered Celebration Banner */}
+          {newlyMasteredTable !== null && (
+            <div className="mb-5 bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-3.5 text-center font-display font-extrabold text-emerald-800 animate-pop">
+              🏅 Баяр хүргэе! {newlyMasteredTable}-ийн хүрдийг амжилттай цээжиллээ! ⭐
+            </div>
+          )}
+
+          {/* Answer Controls by Problem Style */}
+          {(problem.style === 'product' || problem.style === 'missing') && (
+            <>
+              <div className="grid grid-cols-2 gap-3.5 mb-6">
+                {problem.choices.map((choice, idx) => {
+                  const expected =
+                    problem.style === 'product' ? problem.answer : problem.b;
+                  const isWrongTried = wrongPicks.includes(choice);
+                  const isCorrectPick =
+                    status === 'correct' && choice === expected;
+
+                  return (
+                    <button
+                      key={choice}
+                      type="button"
+                      disabled={isWrongTried || status === 'correct'}
+                      onClick={() => handleNumericPick(choice)}
+                      className={`min-h-[68px] rounded-2xl border-2 border-b-4 font-display text-3xl font-black tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                        isCorrectPick
+                          ? 'bg-emerald-500 border-emerald-700 text-white shadow-md scale-[1.02]'
+                          : isWrongTried
+                          ? 'bg-rose-50 border-rose-200 text-rose-300 cursor-not-allowed'
+                          : `${CHOICE_BLOCK_COLORS[idx % 4]} hover:-translate-y-0.5 active:translate-y-0 cursor-pointer`
+                      }`}
+                    >
+                      {choice}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={handleFormSubmit}
+                className="pt-5 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+              >
+                <label
+                  htmlFor="practice-answer-input"
+                  className="text-sm font-semibold text-slate-600 whitespace-nowrap"
+                >
+                  Хариугаа бичих:
+                </label>
+                <div className="flex flex-1 gap-2.5">
+                  <input
+                    id="practice-answer-input"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={200}
+                    value={typedAnswer}
+                    onChange={(e) => setTypedAnswer(e.target.value)}
+                    disabled={status === 'correct'}
+                    placeholder={
+                      problem.style === 'product' ? 'Жишээ нь: 24' : 'Жишээ нь: 6'
+                    }
+                    className="flex-1 min-h-[48px] px-4 rounded-xl border-2 border-slate-200 bg-slate-50 font-display text-xl font-bold text-slate-900 tabular-nums focus:bg-white focus:border-sky-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={status === 'correct' || typedAnswer.trim() === ''}
+                    className="inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-xl bg-sky-500 border-b-4 border-sky-700 text-white font-display font-bold text-base hover:bg-sky-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Шалгах</span>
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+
+          {problem.style === 'truefalse' && (
+            <div className="grid grid-cols-2 gap-4">
+              <button
+                type="button"
+                disabled={wrongPicks.includes('true') || status === 'correct'}
+                onClick={() => handleTrueFalsePick(true)}
+                className={`min-h-[76px] rounded-2xl border-2 border-b-4 font-display text-xl sm:text-2xl font-black transition-all cursor-pointer ${
+                  status === 'correct' && problem.isStatementTrue
+                    ? 'bg-emerald-500 border-emerald-700 text-white shadow-md scale-[1.02]'
+                    : wrongPicks.includes('true')
+                    ? 'bg-rose-50 border-rose-200 text-rose-300 cursor-not-allowed'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100'
+                }`}
+              >
+                ✅ Үнэн (Зөв)
+              </button>
+
+              <button
+                type="button"
+                disabled={wrongPicks.includes('false') || status === 'correct'}
+                onClick={() => handleTrueFalsePick(false)}
+                className={`min-h-[76px] rounded-2xl border-2 border-b-4 font-display text-xl sm:text-2xl font-black transition-all cursor-pointer ${
+                  status === 'correct' && !problem.isStatementTrue
+                    ? 'bg-emerald-500 border-emerald-700 text-white shadow-md scale-[1.02]'
+                    : wrongPicks.includes('false')
+                    ? 'bg-rose-50 border-rose-200 text-rose-300 cursor-not-allowed'
+                    : 'bg-rose-50 border-rose-300 text-rose-900 hover:bg-rose-100'
+                }`}
+              >
+                ❌ Худал (Буруу)
+              </button>
+            </div>
+          )}
+
+          {problem.style === 'compare' && (
+            <div className="grid grid-cols-3 gap-3.5">
+              {(['<', '=', '>'] as const).map((sym, idx) => {
+                const isWrongTried = wrongPicks.includes(sym);
+                const isCorrectPick =
+                  status === 'correct' && sym === problem.compareSymbol;
+                const label =
+                  sym === '<' ? 'Бага (<)' : sym === '=' ? 'Тэнцүү (=)' : 'Их (>)';
+
+                return (
+                  <button
+                    key={sym}
+                    type="button"
+                    disabled={isWrongTried || status === 'correct'}
+                    onClick={() => handleComparePick(sym)}
+                    className={`min-h-[76px] rounded-2xl border-2 border-b-4 font-display font-black transition-all cursor-pointer flex flex-col items-center justify-center ${
+                      isCorrectPick
+                        ? 'bg-emerald-500 border-emerald-700 text-white shadow-md scale-[1.02]'
+                        : isWrongTried
+                        ? 'bg-rose-50 border-rose-200 text-rose-300 cursor-not-allowed'
+                        : `${CHOICE_BLOCK_COLORS[idx]} hover:-translate-y-0.5`
+                    }`}
+                  >
+                    <span className="text-3xl leading-none">{sym}</span>
+                    <span className="text-xs mt-1">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {status === 'correct' && (
+            <div className="mt-5 flex justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setStarRewardBanner(null);
+                  loadNextQuestion(
+                    filter,
+                    questionStyle,
+                    activeMission,
+                    `${problem.a}x${problem.b}`
+                  );
+                }}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 border-b-4 border-emerald-700 text-white font-display font-bold text-base hover:bg-emerald-600 transition-colors cursor-pointer"
+              >
+                <span>Дараагийн бодлого</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+};
