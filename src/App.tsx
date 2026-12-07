@@ -94,6 +94,7 @@ export default function App() {
             name: nextProgress.studentName,
             completedTables: nextProgress.completedTables,
             tableCorrectCounts: nextProgress.tableCorrectCounts,
+            missionCompletions: nextProgress.missionCompletions,
             quizHighScore: nextProgress.quizHighScore,
             quizBestStreak: nextProgress.quizBestStreak,
             quizBestStars: nextProgress.quizBestStars,
@@ -106,6 +107,7 @@ export default function App() {
         });
         if (res.ok) {
           const serverData = (await res.json()) as {
+            missionCompletions?: Record<string, number>;
             earnedStars?: number;
             teacherStars?: number;
             parentStars?: number;
@@ -124,16 +126,14 @@ export default function App() {
               const nextGifts = Array.isArray(serverData.starGifts)
                 ? serverData.starGifts
                 : curr.starGifts;
-              if (
-                curr.teacherStars === nextTeacher &&
-                curr.parentStars === nextParent &&
-                curr.totalStarsEarned === nextTotal &&
-                curr.starGifts.length === nextGifts.length
-              ) {
-                return curr;
-              }
+              const nextMissions =
+                serverData.missionCompletions &&
+                typeof serverData.missionCompletions === 'object'
+                  ? { ...curr.missionCompletions, ...serverData.missionCompletions }
+                  : curr.missionCompletions;
               return {
                 ...curr,
+                missionCompletions: nextMissions,
                 earnedStars: nextEarned,
                 teacherStars: nextTeacher,
                 parentStars: nextParent,
@@ -168,6 +168,7 @@ export default function App() {
     progress?: {
       completedTables: number[];
       tableCorrectCounts: Record<number, number>;
+      missionCompletions?: Record<string, number>;
       quizHighScore: number;
       quizBestStreak: number;
       quizBestStars: number;
@@ -201,6 +202,7 @@ export default function App() {
       hasStudentPassword: Boolean(data.hasStudentPassword),
       completedTables: serverProg?.completedTables || [],
       tableCorrectCounts: serverProg?.tableCorrectCounts || {},
+      missionCompletions: serverProg?.missionCompletions || {},
       quizHighScore: serverProg?.quizHighScore || 0,
       quizBestStreak: serverProg?.quizBestStreak || 0,
       quizBestStars: serverProg?.quizBestStars || 0,
@@ -561,12 +563,20 @@ export default function App() {
   );
 
   const handleEarnStars = useCallback(
-    (stars: number, reason: string) => {
+    (stars: number, reason: string, completedMissionId?: string) => {
       if (stars <= 0) return;
       setProgress((prev) => {
         const nextEarned = prev.earnedStars + stars;
+        const nextMissions = completedMissionId
+          ? {
+              ...prev.missionCompletions,
+              [completedMissionId]:
+                (prev.missionCompletions[completedMissionId] || 0) + 1,
+            }
+          : prev.missionCompletions;
         const nextState: StudentProgress = {
           ...prev,
+          missionCompletions: nextMissions,
           earnedStars: nextEarned,
           totalStarsEarned: nextEarned + prev.teacherStars + prev.parentStars,
         };
@@ -1116,6 +1126,7 @@ export default function App() {
             initialTable={practiceTargetTable}
             completedTables={progress.completedTables}
             tableCorrectCounts={progress.tableCorrectCounts}
+            missionCompletions={progress.missionCompletions}
             totalStarsEarned={progress.totalStarsEarned}
             onRecordAnswer={handleRecordPracticeAnswer}
             onEarnStars={handleEarnStars}

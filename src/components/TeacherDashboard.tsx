@@ -16,8 +16,9 @@ import {
   KeyRound,
   Star,
   Phone,
+  BarChart3,
 } from 'lucide-react';
-import { ALL_TABLES } from '../data/tables';
+import { ALL_TABLES, STAR_MISSIONS } from '../data/tables';
 import { sound } from '../utils/sound';
 
 interface ActivityItem {
@@ -45,6 +46,7 @@ export interface StudentSummary {
   hasParentPassword: boolean;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
+  missionCompletions?: Record<string, number>;
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -149,6 +151,19 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Teacher workspace tabs & progress evaluation filters
+  const [activeTab, setActiveTab] = useState<'progress' | 'manage'>('progress');
+  const [progressFilter, setProgressFilter] = useState<
+    'all' | 'master' | 'practicing' | 'not_started'
+  >('all');
+  const [progressSort, setProgressSort] = useState<
+    'tables' | 'score' | 'stars' | 'name' | 'recent'
+  >('tables');
+  const [selectedTableFilter, setSelectedTableFilter] = useState<number | null>(
+    null
+  );
+  const [copiedReport, setCopiedReport] = useState<boolean>(false);
 
   const shareUrl =
     typeof window !== 'undefined' ? window.location.origin : '';
@@ -663,17 +678,147 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     s.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
 
+  const isStudentStarted = (s: StudentSummary): boolean =>
+    s.totalCorrectAnswers > 0 ||
+    s.completedTables.length > 0 ||
+    s.gamesPlayed > 0 ||
+    Object.values(s.missionCompletions || {}).some((c) => c > 0) ||
+    Object.values(s.tableCorrectCounts || {}).some((c) => c > 0);
+
+  const getEvaluationStatus = (
+    s: StudentSummary
+  ): {
+    key: 'master' | 'practicing' | 'not_started';
+    label: string;
+    toneClass: string;
+  } => {
+    if (s.completedTables.length >= 8 || s.quizHighScore >= 15) {
+      return {
+        key: 'master',
+        label: '🏆 Тэргүүлэгч',
+        toneClass: 'text-emerald-700',
+      };
+    }
+    if (isStudentStarted(s)) {
+      return {
+        key: 'practicing',
+        label:
+          s.completedTables.length >= 3
+            ? '🌱 Ахиц сайн'
+            : '📌 Давтаж байгаа',
+        toneClass: 'text-sky-700',
+      };
+    }
+    return {
+      key: 'not_started',
+      label: '⏳ Эхлээгүй',
+      toneClass: 'text-slate-500',
+    };
+  };
+
   const totalClassCorrect = students.reduce(
     (sum, s) => sum + s.totalCorrectAnswers,
     0
   );
-  const topQuizScore = students.reduce(
-    (max, s) => Math.max(max, s.quizHighScore),
+  const totalClassStars = students.reduce(
+    (sum, s) => sum + s.totalStarsEarned,
     0
   );
+  const activeStudentsCount = students.filter(isStudentStarted).length;
   const fullMastersCount = students.filter(
     (s) => s.completedTables.length >= 8
   ).length;
+  const practicingCount = students.filter(
+    (s) => isStudentStarted(s) && s.completedTables.length < 8 && s.quizHighScore < 15
+  ).length;
+  const notStartedCount = students.filter((s) => !isStudentStarted(s)).length;
+  const avgCompletedTables =
+    students.length > 0
+      ? (
+          students.reduce((sum, s) => sum + s.completedTables.length, 0) /
+          students.length
+        ).toFixed(1)
+      : '0.0';
+
+  const tableStats = ALL_TABLES.map((num) => {
+    const mastered = students.filter((s) =>
+      s.completedTables.includes(num)
+    ).length;
+    const practicing = students.filter(
+      (s) =>
+        !s.completedTables.includes(num) &&
+        (s.tableCorrectCounts[String(num)] || 0) > 0
+    ).length;
+    const pct =
+      students.length > 0 ? Math.round((mastered / students.length) * 100) : 0;
+    return { num, mastered, practicing, pct };
+  });
+
+  const evaluatedStudents = students
+    .filter((s) => {
+      if (
+        searchQuery.trim() &&
+        !s.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      const status = getEvaluationStatus(s);
+      if (progressFilter !== 'all' && status.key !== progressFilter) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (selectedTableFilter !== null) {
+        const aDone = a.completedTables.includes(selectedTableFilter) ? 1 : 0;
+        const bDone = b.completedTables.includes(selectedTableFilter) ? 1 : 0;
+        if (bDone !== aDone) return bDone - aDone;
+        const aCount = a.tableCorrectCounts[String(selectedTableFilter)] || 0;
+        const bCount = b.tableCorrectCounts[String(selectedTableFilter)] || 0;
+        if (bCount !== aCount) return bCount - aCount;
+      }
+      if (progressSort === 'tables') {
+        if (b.completedTables.length !== a.completedTables.length) {
+          return b.completedTables.length - a.completedTables.length;
+        }
+        return b.totalCorrectAnswers - a.totalCorrectAnswers;
+      }
+      if (progressSort === 'score') {
+        if (b.quizHighScore !== a.quizHighScore) {
+          return b.quizHighScore - a.quizHighScore;
+        }
+        return b.completedTables.length - a.completedTables.length;
+      }
+      if (progressSort === 'stars') {
+        return b.totalStarsEarned - a.totalStarsEarned;
+      }
+      if (progressSort === 'name') {
+        return a.name.localeCompare(b.name, 'mn');
+      }
+      return (
+        new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      );
+    });
+
+  const handleCopyEvaluationReport = async () => {
+    sound.playPop();
+    const lines = evaluatedStudents.map((s, idx) => {
+      const status = getEvaluationStatus(s).label;
+      const mTotal = STAR_MISSIONS.reduce(
+        (sum, m) => sum + (s.missionCompletions?.[m.id] || 0),
+        0
+      );
+      return `${idx + 1}. ${s.name} — ${status} | Хүрд: ${s.completedTables.length}/10 | Даалгавар: ${mTotal} удаа | Зөв: ${s.totalCorrectAnswers} | Дээд оноо: ${s.quizHighScore} | Од: ${s.totalStarsEarned} ⭐`;
+    });
+    const text = `📊 2а ангийн Хүрдний ахиц дүгнэлт\nНийт сурагч: ${students.length} (Идэвхтэй: ${activeStudentsCount}, 8+ хүрд: ${fullMastersCount}, Дундаж хүрд: ${avgCompletedTables}/10)\n\n${lines.join('\n')}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 2400);
+    } catch {
+      // Ignore
+    }
+  };
 
   return (
     <div
@@ -682,7 +827,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       aria-modal="true"
       aria-labelledby="teacher-dashboard-title"
     >
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-xl w-full max-w-4xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 animate-pop">
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 animate-pop">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 pb-4 mb-5 border-b border-slate-100">
           <div className="flex items-center gap-3">
@@ -787,6 +932,646 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         ) : (
           <div className="space-y-5">
+            {/* Primary Teacher Navigation Tabs + Session Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    setActiveTab('progress');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'progress'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Ахиц ба дүгнэлт</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    setActiveTab('manage');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'manage'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Нэрс ба эрх олгох</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    fetchStudents();
+                  }}
+                  disabled={loadingStudents}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loadingStudents ? 'animate-spin' : ''}`}
+                  />
+                  <span>Шинэчлэх</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    onSetTeacherToken(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Гарах</span>
+                </button>
+              </div>
+            </div>
+
+            {fetchError && (
+              <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl p-3.5">
+                {fetchError}
+              </div>
+            )}
+
+            {activeTab === 'progress' && (
+              <div className="space-y-5">
+                {loadingStudents && students.length === 0 ? (
+                  <div className="text-center py-10 text-slate-500 text-sm">
+                    Сурагчдын ахицыг уншиж байна...
+                  </div>
+                ) : students.length === 0 ? (
+                  <div className="text-center py-10 bg-slate-50 border border-slate-200 rounded-2xl px-4 space-y-3">
+                    <p className="font-display font-bold text-slate-800 text-base">
+                      Одоогоор сурагч нэмэгдээгүй байна
+                    </p>
+                    <p className="text-sm text-slate-500">
+                      «Нэрс ба эрх олгох» хэсэгт орж ангийн сурагчдын нэрийг оруулна уу.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setActiveTab('manage');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white font-display font-extrabold text-sm cursor-pointer hover:bg-sky-600"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>Сурагчдын нэрс оруулах</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Class Evaluation KPI Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs font-semibold text-slate-600">
+                          Идэвхтэй сурагч
+                        </div>
+                        <div className="font-display text-2xl font-black text-slate-900 tabular-nums mt-1">
+                          {activeStudentsCount}/{students.length}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                          {students.length > 0
+                            ? `${Math.round((activeStudentsCount / students.length) * 100)}% оролцоотой`
+                            : '0%'}
+                        </div>
+                      </div>
+
+                      <div className="bg-sky-50/70 border border-sky-200 rounded-2xl p-4">
+                        <div className="text-xs font-semibold text-sky-800">
+                          Ангийн дундаж хүрд
+                        </div>
+                        <div className="font-display text-2xl font-black text-slate-900 tabular-nums mt-1">
+                          {avgCompletedTables}/10
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                          Сурагч бүрийн дундаж
+                        </div>
+                      </div>
+
+                      <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4">
+                        <div className="text-xs font-semibold text-emerald-800">
+                          8+ хүрд цээжилсэн
+                        </div>
+                        <div className="font-display text-2xl font-black text-slate-900 tabular-nums mt-1">
+                          {fullMastersCount}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                          Тэргүүлэх сурагч
+                        </div>
+                      </div>
+
+                      <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4">
+                        <div className="text-xs font-semibold text-amber-900">
+                          Нийт од ба зөв бодлого
+                        </div>
+                        <div className="font-display text-2xl font-black text-slate-900 tabular-nums mt-1">
+                          {totalClassStars} ⭐
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                          {totalClassCorrect} зөв хариулт
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 1-10 Table Mastery Class Overview */}
+                    <section className="bg-slate-50/70 border border-slate-200 rounded-2xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-display text-base font-extrabold text-slate-900">
+                            1–10 хүрд тус бүрийн ангийн гүйцэтгэл
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Аль нэг хүрд дээр дарж тухайн хүрдний гүйцэтгэлээр сурагчдыг эрэмбэлэн харна уу.
+                          </p>
+                        </div>
+                        {selectedTableFilter !== null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sound.playPop();
+                              setSelectedTableFilter(null);
+                            }}
+                            className="text-xs font-bold text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
+                          >
+                            Бүх хүрд харах
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+                        {tableStats.map((t) => {
+                          const isSelected = selectedTableFilter === t.num;
+                          return (
+                            <button
+                              key={t.num}
+                              type="button"
+                              onClick={() => {
+                                sound.playPop();
+                                setSelectedTableFilter(isSelected ? null : t.num);
+                              }}
+                              className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-sky-50 border-sky-400'
+                                  : 'bg-white border-slate-200 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-display font-black text-sm text-slate-900 tabular-nums">
+                                  {t.num} хүрд
+                                </span>
+                                <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                                  {t.pct}%
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-500 origin-left transition-transform duration-200"
+                                  style={{ transform: `scaleX(${t.pct / 100})` }}
+                                />
+                              </div>
+                              <div className="mt-1.5 text-[11px] text-slate-600 tabular-nums">
+                                {t.mastered}/{students.length} цээж · {t.practicing} давт.
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+
+                    {/* Filter, Sort & Copy Evaluation Report Bar */}
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                        {[
+                          { id: 'all' as const, label: `Бүгд (${students.length})` },
+                          { id: 'master' as const, label: `🏆 Тэргүүлэгч (${fullMastersCount})` },
+                          { id: 'practicing' as const, label: `🌱 Давтаж буй (${practicingCount})` },
+                          { id: 'not_started' as const, label: `⏳ Эхлээгүй (${notStartedCount})` },
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              sound.playPop();
+                              setProgressFilter(tab.id);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              progressFilter === tab.id
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative flex-1 sm:flex-initial min-w-[170px]">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Нэрээр хайх..."
+                            className="w-full min-h-[38px] pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm focus:bg-white focus:border-sky-400 focus:outline-none"
+                          />
+                        </div>
+
+                        <select
+                          aria-label="Эрэмбэлэх"
+                          value={progressSort}
+                          onChange={(e) =>
+                            setProgressSort(
+                              e.target.value as
+                                | 'tables'
+                                | 'score'
+                                | 'stars'
+                                | 'name'
+                                | 'recent'
+                            )
+                          }
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 focus:border-sky-400 focus:outline-none cursor-pointer"
+                        >
+                          <option value="tables">Цээжилсэн хүрдээр</option>
+                          <option value="score">Тэмцээний оноогоор</option>
+                          <option value="stars">Нийт одоор</option>
+                          <option value="recent">Сүүлийн идэвхээр</option>
+                          <option value="name">Нэрээр (А–Я)</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={handleCopyEvaluationReport}
+                          className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            copiedReport
+                              ? 'bg-emerald-500 text-white'
+                              : 'bg-sky-500 text-white hover:bg-sky-600'
+                          }`}
+                        >
+                          {copiedReport ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Хуулагдлаа!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Дүгнэлт хуулах</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Evaluated Student List */}
+                    {evaluatedStudents.length === 0 ? (
+                      <div className="text-center py-8 bg-slate-50 border border-slate-200 rounded-2xl text-sm text-slate-600">
+                        Сонгосон шүүлтүүрт тохирох сурагч олдсонгүй.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {evaluatedStudents.map((student, idx) => {
+                          const evalInfo = getEvaluationStatus(student);
+                          const isExpanded = expandedStudentId === student.id;
+                          const masteryPct = Math.round(
+                            (student.completedTables.length / ALL_TABLES.length) *
+                              100
+                          );
+
+                          return (
+                            <article
+                              key={student.id}
+                              className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3"
+                            >
+                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-slate-400 tabular-nums">
+                                      {idx + 1}.
+                                    </span>
+                                    <h4 className="font-display text-base sm:text-lg font-black text-slate-900">
+                                      {student.name}
+                                    </h4>
+                                    <span
+                                      className={`text-xs font-bold ${evalInfo.toneClass}`}
+                                    >
+                                      {evalInfo.label}
+                                    </span>
+                                    <span aria-hidden="true" className="text-slate-300">
+                                      ·
+                                    </span>
+                                    <span className="text-xs text-slate-500 tabular-nums">
+                                      {formatTimeMn(student.updatedAt)}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                                    Сүүлд: {student.lastActivity}
+                                  </p>
+                                </div>
+
+                                {/* Clean Unboxed Tabular Metrics */}
+                                <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-slate-700 tabular-nums shrink-0">
+                                  <span>
+                                    Хүрд:{' '}
+                                    <strong className="text-emerald-700">
+                                      {student.completedTables.length}/10 ({masteryPct}%)
+                                    </strong>
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span>
+                                    Зөв:{' '}
+                                    <strong className="text-slate-900">
+                                      {student.totalCorrectAnswers}
+                                    </strong>
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span>
+                                    Дээд оноо:{' '}
+                                    <strong className="text-sky-700">
+                                      {student.quizHighScore}
+                                    </strong>
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span>
+                                    Од:{' '}
+                                    <strong className="text-amber-600">
+                                      {student.totalStarsEarned} ⭐
+                                    </strong>
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* 1-10 Multiplication Table Progress Strip + Actions */}
+                              <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {ALL_TABLES.map((num) => {
+                                    const done =
+                                      student.completedTables.includes(num);
+                                    const count =
+                                      student.tableCorrectCounts[String(num)] ||
+                                      0;
+                                    const isFocus = selectedTableFilter === num;
+                                    return (
+                                      <span
+                                        key={num}
+                                        title={
+                                          done
+                                            ? `${num}-ийн хүрд: Цээжилсэн`
+                                            : count > 0
+                                            ? `${num}-ийн хүрд: ${count}/5 зөв`
+                                            : `${num}-ийн хүрд: Эхлээгүй`
+                                        }
+                                        className={`min-w-[30px] h-7 px-1.5 rounded-lg text-xs font-display font-extrabold tabular-nums inline-flex items-center justify-center ${
+                                          done
+                                            ? 'bg-emerald-500 text-white'
+                                            : count > 0
+                                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                            : 'bg-slate-50 text-slate-400 border border-slate-200'
+                                        } ${
+                                          isFocus
+                                            ? 'ring-2 ring-sky-500 ring-offset-1'
+                                            : ''
+                                        }`}
+                                      >
+                                        {done
+                                          ? `${num}✓`
+                                          : count > 0
+                                          ? `${num}:${count}`
+                                          : num}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[11px] text-slate-500 tabular-nums mr-1">
+                                    Дасгал {student.earnedStars ?? student.totalStarsEarned} · Багш +{student.teacherStars ?? 0} · Эцэг эх +{student.parentStars ?? 0}
+                                  </span>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      sound.playPop();
+                                      if (awardingStudentId === student.id) {
+                                        setAwardingStudentId(null);
+                                        setAwardFeedback(null);
+                                      } else {
+                                        setAwardingStudentId(student.id);
+                                        setAwardStarsCount(2);
+                                        setAwardNote('');
+                                        setAwardFeedback(null);
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                                      awardingStudentId === student.id
+                                        ? 'bg-amber-400 text-slate-900'
+                                        : 'bg-amber-100 border border-amber-300 text-amber-950 hover:bg-amber-200'
+                                    }`}
+                                  >
+                                    <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-600" />
+                                    <span>Од өгөх</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedStudentId(
+                                        isExpanded ? null : student.id
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <span>Түүх</span>
+                                    {isExpanded ? (
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Completed Star Missions Compact Row */}
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                <span className="text-slate-500 font-semibold mr-1">
+                                  Даалгавар:
+                                </span>
+                                {STAR_MISSIONS.map((m) => {
+                                  const count =
+                                    student.missionCompletions?.[m.id] || 0;
+                                  return (
+                                    <span
+                                      key={m.id}
+                                      title={`${m.title} (${m.desc}): ${
+                                        count > 0
+                                          ? `${count} удаа биелүүлсэн`
+                                          : 'Хийгээгүй'
+                                      }`}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold tabular-nums ${
+                                        count > 0
+                                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                          : 'bg-slate-50 text-slate-400 border border-slate-200'
+                                      }`}
+                                    >
+                                      <span aria-hidden="true">{m.emoji}</span>
+                                      <span>{m.title.split(' ')[0]}</span>
+                                      {count > 0 && <span>×{count}</span>}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Inline Star Award Drawer inside Evaluation Tab */}
+                              {awardingStudentId === student.id && (
+                                <form
+                                  onSubmit={(e) =>
+                                    handleAwardStars(e, student.id)
+                                  }
+                                  className="bg-amber-50/80 border border-amber-300 rounded-2xl p-3.5 space-y-2.5 animate-pop"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-xs sm:text-sm font-extrabold text-amber-950">
+                                      🌟 {student.name} сурагчид урамшууллын од өгөх
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {[1, 2, 3, 5, 10].map((val) => (
+                                        <button
+                                          key={val}
+                                          type="button"
+                                          onClick={() => {
+                                            sound.playPop();
+                                            setAwardStarsCount(val);
+                                          }}
+                                          className={`px-2.5 py-1 rounded-lg font-display font-black text-xs cursor-pointer transition-colors ${
+                                            awardStarsCount === val
+                                              ? 'bg-amber-400 border-2 border-amber-600 text-slate-950'
+                                              : 'bg-white border border-amber-200 text-slate-700 hover:bg-amber-100'
+                                          }`}
+                                        >
+                                          +{val} ⭐
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {[
+                                      'Сайн хичээлээ!',
+                                      'Идэвхтэй оролцлоо!',
+                                      'Хүрдээ сайн цээжиллээ!',
+                                    ].map((preset) => (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() => {
+                                          sound.playPop();
+                                          setAwardNote(preset);
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                      >
+                                        💬 {preset}
+                                      </button>
+                                    ))}
+                                  </div>
+
+                                  <div className="flex flex-col sm:flex-row gap-2">
+                                    <input
+                                      type="text"
+                                      maxLength={80}
+                                      value={awardNote}
+                                      onChange={(e) =>
+                                        setAwardNote(e.target.value)
+                                      }
+                                      placeholder="Урамшууллын үг бичих (заавал биш)..."
+                                      className="flex-1 min-h-[38px] px-3 rounded-xl border border-amber-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none"
+                                    />
+                                    <div className="flex items-center justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAwardingStudentId(null);
+                                          setAwardFeedback(null);
+                                        }}
+                                        className="px-3 min-h-[38px] rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold cursor-pointer"
+                                      >
+                                        Хаах
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        disabled={awardSaving}
+                                        className="px-4 min-h-[38px] rounded-xl bg-amber-400 border-b-[3px] border-amber-600 text-slate-950 hover:bg-amber-300 text-xs font-display font-extrabold cursor-pointer whitespace-nowrap"
+                                      >
+                                        {awardSaving
+                                          ? 'Өгч байна...'
+                                          : `+${awardStarsCount} ⭐ Өгөх`}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {awardFeedback && (
+                                    <p
+                                      className={`text-xs font-semibold px-3 py-1.5 rounded-lg ${
+                                        awardFeedback.type === 'success'
+                                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      }`}
+                                    >
+                                      {awardFeedback.text}
+                                    </p>
+                                  )}
+                                </form>
+                              )}
+
+                              {/* Expandable Student Activity Log */}
+                              {isExpanded && (
+                                <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
+                                  {student.recentActivities.length === 0 ? (
+                                    <p className="text-xs text-slate-500">
+                                      Үйлдэл бүртгэгдээгүй байна.
+                                    </p>
+                                  ) : (
+                                    student.recentActivities.map((act) => (
+                                      <div
+                                        key={act.id}
+                                        className="flex items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100"
+                                      >
+                                        <span>{act.text}</span>
+                                        <span className="text-slate-400 shrink-0 tabular-nums">
+                                          {formatTimeMn(act.timestamp)}
+                                        </span>
+                                      </div>
+                                    ))
+                                  )}
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'manage' && (
+              <div className="space-y-5">
             {/* Shareable Class Link Card */}
             <section className="bg-sky-50 border border-sky-200 rounded-2xl p-4 sm:p-5">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1174,43 +1959,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </section>
             )}
 
-            {/* Class Overview KPIs */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-center">
-                <div className="text-xs font-semibold text-slate-600 mb-1">
-                  Нийт сурагч
-                </div>
-                <div className="font-display text-2xl font-black text-slate-900 tabular-nums">
-                  {students.length}
-                </div>
-              </div>
-              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 text-center">
-                <div className="text-xs font-semibold text-emerald-700 mb-1">
-                  Нийт зөв хариулт
-                </div>
-                <div className="font-display text-2xl font-black text-slate-900 tabular-nums">
-                  {totalClassCorrect}
-                </div>
-              </div>
-              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 text-center">
-                <div className="text-xs font-semibold text-amber-800 mb-1">
-                  Тэмцээний дээд оноо
-                </div>
-                <div className="font-display text-2xl font-black text-slate-900 tabular-nums">
-                  {topQuizScore}
-                </div>
-              </div>
-              <div className="bg-sky-50 border border-sky-200 rounded-2xl p-3.5 text-center">
-                <div className="text-xs font-semibold text-sky-700 mb-1">
-                  8+ хүрд цээжилсэн
-                </div>
-                <div className="font-display text-2xl font-black text-slate-900 tabular-nums">
-                  {fullMastersCount}
-                </div>
-              </div>
-            </div>
-
-            {/* Search & Refresh Bar */}
+            {/* Search & Copy Codes Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="relative flex-1 min-w-[200px]">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1265,41 +2014,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     )}
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.playPop();
-                    fetchStudents();
-                  }}
-                  disabled={loadingStudents}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold text-sm cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-4 h-4 ${loadingStudents ? 'animate-spin' : ''}`}
-                  />
-                  <span>Шинэчлэх</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.playPop();
-                    onSetTeacherToken(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold text-sm cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Гарах</span>
-                </button>
               </div>
             </div>
-
-            {fetchError && (
-              <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl p-3.5">
-                {fetchError}
-              </div>
-            )}
 
             {/* Students List */}
             {loadingStudents && students.length === 0 ? (
@@ -1909,6 +2625,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     </article>
                   );
                 })}
+              </div>
+            )}
               </div>
             )}
           </div>

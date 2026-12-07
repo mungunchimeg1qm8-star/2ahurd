@@ -62,6 +62,7 @@ interface StudentRecord {
   tokenHash: string;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
+  missionCompletions: Record<string, number>;
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -189,6 +190,9 @@ async function readStore(): Promise<ClassroomStore> {
       if (!Array.isArray(student.starGifts)) {
         student.starGifts = [];
       }
+      student.missionCompletions = sanitizeMissionCompletions(
+        student.missionCompletions
+      );
     }
     if (mutated) {
       await writeStore(store);
@@ -367,6 +371,25 @@ function sanitizeTableCounts(raw: unknown): Record<string, number> {
   return result;
 }
 
+const VALID_MISSION_IDS = [
+  'easy-warmup',
+  'mid-bee',
+  'rocket-hard',
+  'compare-quest',
+] as const;
+
+function sanitizeMissionCompletions(raw: unknown): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const id of VALID_MISSION_IDS) {
+    const val = (raw as Record<string, unknown>)[id];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      result[id] = Math.min(Math.floor(val), 10000);
+    }
+  }
+  return result;
+}
+
 function clampNonNegInt(raw: unknown, max: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0;
   return Math.min(Math.floor(raw), max);
@@ -393,6 +416,7 @@ function toTeacherStudentSummary(record: StudentRecord) {
     hasParentPassword: Boolean(record.parentPasswordHash),
     completedTables: record.completedTables,
     tableCorrectCounts: record.tableCorrectCounts,
+    missionCompletions: record.missionCompletions || {},
     quizHighScore: record.quizHighScore,
     quizBestStreak: record.quizBestStreak,
     quizBestStars: record.quizBestStars,
@@ -418,6 +442,7 @@ function toParentReport(record: StudentRecord) {
     hasParentPassword: Boolean(record.parentPasswordHash),
     completedTables: record.completedTables,
     tableCorrectCounts: record.tableCorrectCounts,
+    missionCompletions: record.missionCompletions || {},
     quizHighScore: record.quizHighScore,
     quizBestStreak: record.quizBestStreak,
     totalCorrectAnswers: record.totalCorrectAnswers,
@@ -426,7 +451,9 @@ function toParentReport(record: StudentRecord) {
     parentStars: record.parentStars,
     totalStarsEarned: record.totalStarsEarned,
     starGifts: record.starGifts,
+    gamesPlayed: record.gamesPlayed,
     lastActivity: record.lastActivity,
+    recentActivities: (record.recentActivities || []).slice(0, 12),
     updatedAt: record.updatedAt,
   };
 }
@@ -520,6 +547,7 @@ async function createApp() {
         progress: {
           completedTables: student.completedTables,
           tableCorrectCounts: student.tableCorrectCounts,
+          missionCompletions: student.missionCompletions || {},
           quizHighScore: student.quizHighScore,
           quizBestStreak: student.quizBestStreak,
           quizBestStars: student.quizBestStars,
@@ -599,6 +627,7 @@ async function createApp() {
         tokenHash: hashToken(studentToken),
         completedTables: [],
         tableCorrectCounts: {},
+        missionCompletions: {},
         quizHighScore: 0,
         quizBestStreak: 0,
         quizBestStars: 0,
@@ -729,6 +758,9 @@ async function createApp() {
 
       const completedTables = sanitizeCompletedTables(req.body?.completedTables);
       const tableCorrectCounts = sanitizeTableCounts(req.body?.tableCorrectCounts);
+      const incomingMissions = sanitizeMissionCompletions(
+        req.body?.missionCompletions
+      );
       const quizHighScore = clampNonNegInt(req.body?.quizHighScore, 500);
       const quizBestStreak = clampNonNegInt(req.body?.quizBestStreak, 500);
       const quizBestStars = clampNonNegInt(req.body?.quizBestStars, 3);
@@ -741,8 +773,16 @@ async function createApp() {
       const gamesPlayed = clampNonNegInt(req.body?.gamesPlayed, 10000);
       const activityText = sanitizeActivity(req.body?.activityNote);
 
+      const mergedMissions: Record<string, number> = {
+        ...(student.missionCompletions || {}),
+      };
+      for (const [mId, count] of Object.entries(incomingMissions)) {
+        mergedMissions[mId] = Math.max(mergedMissions[mId] || 0, count);
+      }
+
       student.completedTables = completedTables;
       student.tableCorrectCounts = tableCorrectCounts;
+      student.missionCompletions = mergedMissions;
       student.quizHighScore = Math.max(student.quizHighScore, quizHighScore);
       student.quizBestStreak = Math.max(student.quizBestStreak, quizBestStreak);
       student.quizBestStars = Math.max(student.quizBestStars, quizBestStars);
@@ -772,6 +812,7 @@ async function createApp() {
       res.json({
         ok: true,
         updatedAt: now,
+        missionCompletions: student.missionCompletions,
         earnedStars: student.earnedStars,
         teacherStars: student.teacherStars,
         parentStars: student.parentStars,
@@ -1212,6 +1253,7 @@ async function createApp() {
             tokenHash: hashToken(initialToken),
             completedTables: [],
             tableCorrectCounts: {},
+            missionCompletions: {},
             quizHighScore: 0,
             quizBestStreak: 0,
             quizBestStars: 0,

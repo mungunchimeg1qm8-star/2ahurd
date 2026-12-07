@@ -13,6 +13,8 @@ import {
   CORE_TABLES,
   ENCOURAGE_MESSAGE,
   PRAISE_MESSAGES,
+  STAR_MISSIONS,
+  StarMission,
   TABLE_THEMES,
   generateChoices,
   getRandomQuestion,
@@ -22,73 +24,19 @@ import { sound } from '../utils/sound';
 interface PracticeModeProps {
   completedTables: number[];
   tableCorrectCounts: Record<number, number>;
+  missionCompletions: Record<string, number>;
   totalStarsEarned: number;
   onRecordAnswer: (tableNum: number, isCorrect: boolean) => boolean;
-  onEarnStars: (stars: number, reason: string) => void;
+  onEarnStars: (
+    stars: number,
+    reason: string,
+    completedMissionId?: string
+  ) => void;
   initialTable?: number | null;
 }
 
 type TableFilter = 'core' | 'all' | number;
 type QuestionStyle = 'product' | 'missing' | 'truefalse' | 'compare';
-
-interface StarMission {
-  id: string;
-  title: string;
-  emoji: string;
-  desc: string;
-  tables: number[];
-  targetCount: number;
-  rewardStars: number;
-  styleMode: 'standard' | 'compare_tf';
-  cardColor: string;
-}
-
-const STAR_MISSIONS: StarMission[] = [
-  {
-    id: 'easy-warmup',
-    title: 'Хялбар халаалт',
-    emoji: '🌱',
-    desc: '2, 5, 10 хүрд · 5 бодлого',
-    tables: [2, 5, 10],
-    targetCount: 5,
-    rewardStars: 2,
-    styleMode: 'standard',
-    cardColor: 'bg-emerald-50 border-emerald-300 text-emerald-950',
-  },
-  {
-    id: 'mid-bee',
-    title: 'Дунд шатны сорил',
-    emoji: '🐝',
-    desc: '3, 4, 6 хүрд · 5 бодлого',
-    tables: [3, 4, 6],
-    targetCount: 5,
-    rewardStars: 2,
-    styleMode: 'standard',
-    cardColor: 'bg-amber-50 border-amber-300 text-amber-950',
-  },
-  {
-    id: 'rocket-hard',
-    title: 'Пуужин сорил',
-    emoji: '🚀',
-    desc: '7, 8, 9 хүрд · 5 бодлого',
-    tables: [7, 8, 9],
-    targetCount: 5,
-    rewardStars: 3,
-    styleMode: 'standard',
-    cardColor: 'bg-sky-50 border-sky-300 text-sky-950',
-  },
-  {
-    id: 'compare-quest',
-    title: 'Жиших ба Үнэн/Худал',
-    emoji: '⚖️',
-    desc: 'Бүх 2–9 хүрд · 6 бодлого',
-    tables: CORE_TABLES,
-    targetCount: 6,
-    rewardStars: 3,
-    styleMode: 'compare_tf',
-    cardColor: 'bg-rose-50 border-rose-300 text-rose-950',
-  },
-];
 
 interface BuiltProblem {
   style: QuestionStyle;
@@ -181,6 +129,7 @@ const CHOICE_BLOCK_COLORS = [
 export const PracticeMode: React.FC<PracticeModeProps> = ({
   completedTables,
   tableCorrectCounts,
+  missionCompletions,
   totalStarsEarned,
   onRecordAnswer,
   onEarnStars,
@@ -319,7 +268,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
         sound.playCelebrate();
         onEarnStars(
           activeMission.rewardStars,
-          `"${activeMission.title}" даалгавар биелүүлж +${activeMission.rewardStars} ⭐ авлаа`
+          `"${activeMission.title}" даалгавар биелүүлж +${activeMission.rewardStars} ⭐ авлаа`,
+          activeMission.id
         );
         setStarRewardBanner({
           stars: activeMission.rewardStars,
@@ -426,6 +376,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {STAR_MISSIONS.map((m) => {
             const isActive = activeMission?.id === m.id;
+            const doneCount = missionCompletions[m.id] || 0;
             return (
               <button
                 key={m.id}
@@ -446,7 +397,15 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                     +{m.rewardStars} ⭐
                   </span>
                 </div>
-                <p className="text-xs opacity-80 font-semibold">{m.desc}</p>
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                  <span className="opacity-80">{m.desc}</span>
+                  {doneCount > 0 && (
+                    <span className="inline-flex items-center gap-0.5 text-emerald-700 font-extrabold shrink-0 tabular-nums">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {doneCount}
+                    </span>
+                  )}
+                </div>
               </button>
             );
           })}

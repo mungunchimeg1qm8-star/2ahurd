@@ -15,6 +15,7 @@ export interface StudentProgress {
   hasStudentPassword: boolean;
   completedTables: number[];
   tableCorrectCounts: Record<number, number>;
+  missionCompletions: Record<string, number>;
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -39,6 +40,7 @@ export const DEFAULT_PROGRESS: StudentProgress = {
   hasStudentPassword: false,
   completedTables: [],
   tableCorrectCounts: {},
+  missionCompletions: {},
   quizHighScore: 0,
   quizBestStreak: 0,
   quizBestStars: 0,
@@ -90,6 +92,10 @@ export function loadProgress(): StudentProgress {
       tableCorrectCounts:
         parsed.tableCorrectCounts && typeof parsed.tableCorrectCounts === 'object'
           ? parsed.tableCorrectCounts
+          : {},
+      missionCompletions:
+        parsed.missionCompletions && typeof parsed.missionCompletions === 'object'
+          ? parsed.missionCompletions
           : {},
       earnedStars,
       teacherStars,

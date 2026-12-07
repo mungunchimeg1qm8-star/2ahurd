@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   X,
   HeartHandshake,
@@ -11,9 +11,22 @@ import {
   KeyRound,
   LogOut,
   Star,
+  Target,
+  History,
 } from 'lucide-react';
-import { ALL_TABLES, CORE_TABLES, TABLE_THEMES } from '../data/tables';
+import {
+  ALL_TABLES,
+  CORE_TABLES,
+  STAR_MISSIONS,
+  TABLE_THEMES,
+} from '../data/tables';
 import { sound } from '../utils/sound';
+
+interface ActivityItem {
+  id: string;
+  text: string;
+  timestamp: string;
+}
 
 interface StarGiftItem {
   id: string;
@@ -30,6 +43,7 @@ interface ParentReportData {
   hasParentPassword: boolean;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
+  missionCompletions?: Record<string, number>;
   quizHighScore: number;
   quizBestStreak: number;
   totalCorrectAnswers: number;
@@ -38,7 +52,9 @@ interface ParentReportData {
   parentStars?: number;
   totalStarsEarned: number;
   starGifts?: StarGiftItem[];
+  gamesPlayed?: number;
   lastActivity: string;
+  recentActivities?: ActivityItem[];
   updatedAt: string;
 }
 
@@ -123,6 +139,12 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
       setLoadingReport(false);
     }
   }, [parentToken, onSetParentToken]);
+
+  useEffect(() => {
+    if (isOpen && parentToken) {
+      refreshReport();
+    }
+  }, [isOpen, parentToken, refreshReport]);
 
   if (!isOpen) return null;
 
@@ -326,7 +348,10 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
       report.completedTables.length > 0
         ? report.completedTables.map((n) => `${n}-ийн хүрд`).join(', ')
         : 'Одоогоор цээжилсэн хүрд алга';
-    const text = `🌟 2а анги — ${report.name}\n✅ Цээжилсэн хүрд (${report.completedTables.length}/10): ${masteredText}\n✏️ Нийт зөв бодлого: ${report.totalCorrectAnswers}\n🏆 Хурдны тэмцээний дээд оноо: ${report.quizHighScore} (${report.totalStarsEarned} ⭐)`;
+    const missionsDoneCount = STAR_MISSIONS.filter(
+      (m) => (report.missionCompletions?.[m.id] || 0) > 0
+    ).length;
+    const text = `🌟 2а анги — ${report.name}\n✅ Цээжилсэн хүрд (${report.completedTables.length}/10): ${masteredText}\n🎯 Даалгавар биелэлт: ${missionsDoneCount}/${STAR_MISSIONS.length} төрөл\n✏️ Нийт зөв бодлого: ${report.totalCorrectAnswers}\n🏆 Хурдны тэмцээний дээд оноо: ${report.quizHighScore} (${report.totalStarsEarned} ⭐)`;
 
     try {
       await navigator.clipboard.writeText(text);
@@ -344,6 +369,40 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
   const masteryPercent = report
     ? Math.round((report.completedTables.length / ALL_TABLES.length) * 100)
     : 0;
+
+  const missionMap = report?.missionCompletions || {};
+  const completedMissionTypes = STAR_MISSIONS.filter(
+    (m) => (missionMap[m.id] || 0) > 0
+  ).length;
+  const totalMissionRuns = STAR_MISSIONS.reduce(
+    (sum, m) => sum + (missionMap[m.id] || 0),
+    0
+  );
+
+  const evalStatus = (() => {
+    if (!report) {
+      return { label: '⏳ Эхлээгүй', toneClass: 'text-slate-500' };
+    }
+    if (report.completedTables.length >= 8 || report.quizHighScore >= 15) {
+      return { label: '🏆 Тэргүүлэгч', toneClass: 'text-emerald-700' };
+    }
+    const started =
+      report.completedTables.length > 0 ||
+      report.totalCorrectAnswers > 0 ||
+      (report.gamesPlayed ?? 0) > 0 ||
+      totalMissionRuns > 0 ||
+      Object.values(report.tableCorrectCounts || {}).some((c) => c > 0);
+    if (started) {
+      return {
+        label:
+          report.completedTables.length >= 3
+            ? '🌱 Ахиц сайн'
+            : '📌 Давтаж буй',
+        toneClass: 'text-sky-700',
+      };
+    }
+    return { label: '⏳ Эхлээгүй', toneClass: 'text-slate-500' };
+  })();
 
   return (
     <div
@@ -530,8 +589,14 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
             {/* Student Header & Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200 rounded-2xl p-4">
               <div>
-                <div className="text-xs font-semibold text-sky-700 mb-0.5">
-                  2а ангийн сурагч
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold mb-0.5">
+                  <span className="text-sky-700">2а ангийн сурагч</span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span className={`font-extrabold ${evalStatus.toneClass}`}>
+                    {evalStatus.label}
+                  </span>
                 </div>
                 <h3 className="font-display text-2xl font-black text-slate-900">
                   {report.name}
@@ -692,7 +757,7 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5 pt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2">
                 <div className="bg-white border border-slate-200 rounded-xl p-3 text-center">
                   <div className="text-[11px] font-semibold text-slate-500">
                     Зөв бодлого
@@ -703,10 +768,24 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-3 text-center">
                   <div className="text-[11px] font-semibold text-slate-500">
+                    Даалгавар биелэлт
+                  </div>
+                  <div className="font-display text-xl font-black text-emerald-700 tabular-nums">
+                    {completedMissionTypes}/{STAR_MISSIONS.length}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                    Нийт {totalMissionRuns} удаа
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-3 text-center">
+                  <div className="text-[11px] font-semibold text-slate-500">
                     Тэмцээний дээд оноо
                   </div>
                   <div className="font-display text-xl font-black text-sky-700 tabular-nums">
                     {report.quizHighScore}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                    {report.gamesPlayed ?? 0} удаа тоглосон
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-3 text-center">
@@ -850,6 +929,56 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
               )}
             </form>
 
+            {/* Completed Practice Missions / Assignments */}
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h4 className="font-display text-base font-extrabold text-slate-900 inline-flex items-center gap-1.5">
+                  <Target className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Дасгал даалгаврын биелэлт</span>
+                </h4>
+                <span className="text-xs font-bold text-slate-500 tabular-nums">
+                  {completedMissionTypes}/{STAR_MISSIONS.length} төрөл биелүүлсэн
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {STAR_MISSIONS.map((m) => {
+                  const count = missionMap[m.id] || 0;
+                  const done = count > 0;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${
+                        done
+                          ? 'bg-emerald-50/70 border-emerald-300'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-display font-black text-sm text-slate-900 flex items-center gap-1.5">
+                          <span aria-hidden="true">{m.emoji}</span>
+                          <span>{m.title}</span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-0.5">{m.desc}</p>
+                      </div>
+
+                      {done ? (
+                        <div className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-700 shrink-0 tabular-nums">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{count} удаа хийсэн</span>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 shrink-0">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>Хийгээгүй</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* 1-10 Table-by-Table Status */}
             <div>
               <h4 className="font-display text-base font-extrabold text-slate-900 mb-3">
@@ -900,6 +1029,33 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* Recent Exercises & Activity Log */}
+            <div>
+              <h4 className="font-display text-base font-extrabold text-slate-900 mb-2.5 inline-flex items-center gap-1.5">
+                <History className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Сүүлд хийсэн дасгал, үйл ажиллагаа</span>
+              </h4>
+              {!report.recentActivities || report.recentActivities.length === 0 ? (
+                <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3">
+                  Одоогоор дасгал, тоглоомын түүх бүртгэгдээгүй байна.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {report.recentActivities.slice(0, 8).map((act) => (
+                    <div
+                      key={act.id}
+                      className="flex items-center justify-between gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2"
+                    >
+                      <span className="font-medium">{act.text}</span>
+                      <span className="text-slate-400 shrink-0 tabular-nums">
+                        {formatDateMn(act.timestamp)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Parent Advice */}
