@@ -5,6 +5,9 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+const { Pool } = pg;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +18,40 @@ const DATA_DIR = process.env.DATA_DIR?.trim()
 const DB_FILE = path.resolve(DATA_DIR, 'classroom.json');
 const SECRET_FILE = path.resolve(DATA_DIR, '.signing-secret');
 const PORT = Number(process.env.PORT) || 3000;
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+
+const isLocalDatabaseUrl =
+  DATABASE_URL.includes('localhost') || DATABASE_URL.includes('127.0.0.1');
+
+const pgPool = DATABASE_URL
+  ? new Pool({
+      connectionString: DATABASE_URL,
+      ssl: isLocalDatabaseUrl ? false : { rejectUnauthorized: false },
+      max: 5,
+    })
+  : null;
+
+let pgInitPromise: Promise<void> | null = null;
+
+async function ensurePgSchema(): Promise<void> {
+  if (!pgPool) return;
+  if (!pgInitPromise) {
+    pgInitPromise = pgPool
+      .query(
+        `CREATE TABLE IF NOT EXISTS classroom_state (
+          id TEXT PRIMARY KEY,
+          payload JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`
+      )
+      .then(() => undefined)
+      .catch((err) => {
+        pgInitPromise = null;
+        throw err;
+      });
+  }
+  await pgInitPromise;
+}
 
 function loadOrCreateSigningSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
@@ -36,7 +73,42 @@ function loadOrCreateSigningSecret(): string {
   }
 }
 
-const SIGNING_SECRET = loadOrCreateSigningSecret();
+let SIGNING_SECRET = loadOrCreateSigningSecret();
+
+async function resolvePersistentSigningSecret(): Promise<void> {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return;
+  }
+  if (!pgPool) return;
+  try {
+    await ensurePgSchema();
+    const res = await pgPool.query<{ payload: { secret?: string } }>(
+      'SELECT payload FROM classroom_state WHERE id = $1',
+      ['signing_secret']
+    );
+    const existing = res.rows[0]?.payload?.secret;
+    if (typeof existing === 'string' && existing.length >= 32) {
+      SIGNING_SECRET = existing;
+      return;
+    }
+    await pgPool.query(
+      `INSERT INTO classroom_state (id, payload, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (id) DO NOTHING`,
+      ['signing_secret', JSON.stringify({ secret: SIGNING_SECRET })]
+    );
+    const reread = await pgPool.query<{ payload: { secret?: string } }>(
+      'SELECT payload FROM classroom_state WHERE id = $1',
+      ['signing_secret']
+    );
+    const saved = reread.rows[0]?.payload?.secret;
+    if (typeof saved === 'string' && saved.length >= 32) {
+      SIGNING_SECRET = saved;
+    }
+  } catch {
+    // Keep file/in-memory secret if DB secret lookup fails
+  }
+}
 
 interface ActivityItem {
   id: string;
@@ -105,6 +177,7 @@ interface StudentRecord {
   parentStars: number;
   totalStarsEarned: number;
   starGifts: StarGift[];
+  wishNote?: string;
   gamesPlayed: number;
   lastActivity: string;
   recentActivities: ActivityItem[];
@@ -168,118 +241,172 @@ function generateUniqueDigits(digits: number, used: Set<string>): string {
   return fallback;
 }
 
+function normalizeStore(parsed: Partial<ClassroomStore>): {
+  store: ClassroomStore;
+  mutated: boolean;
+} {
+  const store: ClassroomStore = {
+    teacherPasscodeHash:
+      typeof parsed.teacherPasscodeHash === 'string'
+        ? parsed.teacherPasscodeHash
+        : null,
+    dailyAssignment:
+      parsed.dailyAssignment &&
+      typeof parsed.dailyAssignment === 'object' &&
+      Array.isArray(parsed.dailyAssignment.tables)
+        ? {
+            tables: sanitizeCompletedTables(parsed.dailyAssignment.tables),
+            title:
+              typeof parsed.dailyAssignment.title === 'string'
+                ? parsed.dailyAssignment.title.slice(0, 80)
+                : '',
+            updatedAt:
+              typeof parsed.dailyAssignment.updatedAt === 'string'
+                ? parsed.dailyAssignment.updatedAt
+                : new Date().toISOString(),
+          }
+        : null,
+    classStarGoal:
+      typeof parsed.classStarGoal === 'number' &&
+      Number.isFinite(parsed.classStarGoal) &&
+      parsed.classStarGoal >= 50
+        ? Math.min(Math.floor(parsed.classStarGoal), 50000)
+        : 500,
+    students:
+      parsed.students && typeof parsed.students === 'object'
+        ? parsed.students
+        : {},
+  };
+
+  let mutated = false;
+  const used = collectUsedCodes(store);
+  for (const student of Object.values(store.students)) {
+    if (!student.studentCode) {
+      student.studentCode = generateUniqueDigits(4, used);
+      mutated = true;
+    }
+    if (!student.parentCode) {
+      student.parentCode = generateUniqueDigits(5, used);
+      mutated = true;
+    }
+    if (typeof student.studentLogin !== 'string') {
+      student.studentLogin = null;
+    }
+    if (typeof student.studentPasswordHash !== 'string') {
+      student.studentPasswordHash = null;
+    }
+    if (typeof student.parentLogin !== 'string') {
+      student.parentLogin = null;
+    }
+    if (typeof student.parentPasswordHash !== 'string') {
+      student.parentPasswordHash = null;
+    }
+    student.avatarId = sanitizeAvatarId(student.avatarId);
+    if (typeof student.teacherStars !== 'number') {
+      student.teacherStars = 0;
+    }
+    if (typeof student.parentStars !== 'number') {
+      student.parentStars = 0;
+    }
+    if (typeof student.earnedStars !== 'number') {
+      student.earnedStars = Math.max(
+        0,
+        (student.totalStarsEarned || 0) - student.teacherStars - student.parentStars
+      );
+    }
+    student.totalStarsEarned =
+      student.earnedStars + student.teacherStars + student.parentStars;
+    if (!Array.isArray(student.starGifts)) {
+      student.starGifts = [];
+    }
+    student.wishNote = sanitizeWishNote(student.wishNote);
+    student.missionCompletions = sanitizeMissionCompletions(
+      student.missionCompletions
+    );
+    student.mistakeCounts = sanitizeMistakeCounts(student.mistakeCounts);
+    student.mistakeHistory = sanitizeMistakeCounts(
+      student.mistakeHistory || student.mistakeCounts
+    );
+    student.taskMistakeCounts = sanitizeTaskMistakeCounts(
+      student.taskMistakeCounts
+    );
+    student.recentMistakes = sanitizeRecentMistakes(student.recentMistakes);
+    student.assignmentProgress = sanitizeAssignmentProgress(
+      student.assignmentProgress
+    );
+    student.activeDays = sanitizeActiveDays(student.activeDays);
+  }
+
+  return { store, mutated };
+}
+
+function emptyStore(): ClassroomStore {
+  return {
+    teacherPasscodeHash: null,
+    dailyAssignment: null,
+    classStarGoal: 500,
+    students: {},
+  };
+}
+
 async function readStore(): Promise<ClassroomStore> {
+  if (pgPool) {
+    try {
+      await ensurePgSchema();
+      const result = await pgPool.query<{ payload: Partial<ClassroomStore> }>(
+        'SELECT payload FROM classroom_state WHERE id = $1',
+        ['classroom_store']
+      );
+      if (result.rows.length > 0 && result.rows[0].payload) {
+        const { store, mutated } = normalizeStore(result.rows[0].payload);
+        if (mutated) {
+          await writeStore(store);
+        }
+        return store;
+      }
+
+      // Optional one-time migration if classroom.json exists when PostgreSQL is brand new
+      try {
+        const raw = await fs.readFile(DB_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<ClassroomStore>;
+        const { store } = normalizeStore(parsed);
+        await writeStore(store);
+        return store;
+      } catch {
+        return emptyStore();
+      }
+    } catch {
+      return emptyStore();
+    }
+  }
+
   await ensureDataDir();
   try {
     const raw = await fs.readFile(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ClassroomStore>;
-    const store: ClassroomStore = {
-      teacherPasscodeHash:
-        typeof parsed.teacherPasscodeHash === 'string'
-          ? parsed.teacherPasscodeHash
-          : null,
-      dailyAssignment:
-        parsed.dailyAssignment &&
-        typeof parsed.dailyAssignment === 'object' &&
-        Array.isArray(parsed.dailyAssignment.tables)
-          ? {
-              tables: sanitizeCompletedTables(parsed.dailyAssignment.tables),
-              title:
-                typeof parsed.dailyAssignment.title === 'string'
-                  ? parsed.dailyAssignment.title.slice(0, 80)
-                  : '',
-              updatedAt:
-                typeof parsed.dailyAssignment.updatedAt === 'string'
-                  ? parsed.dailyAssignment.updatedAt
-                  : new Date().toISOString(),
-            }
-          : null,
-      classStarGoal:
-        typeof parsed.classStarGoal === 'number' &&
-        Number.isFinite(parsed.classStarGoal) &&
-        parsed.classStarGoal >= 50
-          ? Math.min(Math.floor(parsed.classStarGoal), 50000)
-          : 500,
-      students:
-        parsed.students && typeof parsed.students === 'object'
-          ? parsed.students
-          : {},
-    };
-
-    // Backfill codes & credential fields if any pre-existing student record lacks them
-    let mutated = false;
-    const used = collectUsedCodes(store);
-    for (const student of Object.values(store.students)) {
-      if (!student.studentCode) {
-        student.studentCode = generateUniqueDigits(4, used);
-        mutated = true;
-      }
-      if (!student.parentCode) {
-        student.parentCode = generateUniqueDigits(5, used);
-        mutated = true;
-      }
-      if (typeof student.studentLogin !== 'string') {
-        student.studentLogin = null;
-      }
-      if (typeof student.studentPasswordHash !== 'string') {
-        student.studentPasswordHash = null;
-      }
-      if (typeof student.parentLogin !== 'string') {
-        student.parentLogin = null;
-      }
-      if (typeof student.parentPasswordHash !== 'string') {
-        student.parentPasswordHash = null;
-      }
-      student.avatarId = sanitizeAvatarId(student.avatarId);
-      if (typeof student.teacherStars !== 'number') {
-        student.teacherStars = 0;
-      }
-      if (typeof student.parentStars !== 'number') {
-        student.parentStars = 0;
-      }
-      if (typeof student.earnedStars !== 'number') {
-        student.earnedStars = Math.max(
-          0,
-          (student.totalStarsEarned || 0) - student.teacherStars - student.parentStars
-        );
-      }
-      student.totalStarsEarned =
-        student.earnedStars + student.teacherStars + student.parentStars;
-      if (!Array.isArray(student.starGifts)) {
-        student.starGifts = [];
-      }
-      student.missionCompletions = sanitizeMissionCompletions(
-        student.missionCompletions
-      );
-      student.mistakeCounts = sanitizeMistakeCounts(student.mistakeCounts);
-      student.mistakeHistory = sanitizeMistakeCounts(
-        student.mistakeHistory || student.mistakeCounts
-      );
-      student.taskMistakeCounts = sanitizeTaskMistakeCounts(
-        student.taskMistakeCounts
-      );
-      student.recentMistakes = sanitizeRecentMistakes(student.recentMistakes);
-      student.assignmentProgress = sanitizeAssignmentProgress(
-        student.assignmentProgress
-      );
-      student.activeDays = sanitizeActiveDays(student.activeDays);
-    }
+    const { store, mutated } = normalizeStore(parsed);
     if (mutated) {
       await writeStore(store);
     }
     return store;
   } catch {
-    return {
-      teacherPasscodeHash: null,
-      dailyAssignment: null,
-      classStarGoal: 500,
-      students: {},
-    };
+    return emptyStore();
   }
 }
 
 async function writeStore(store: ClassroomStore): Promise<void> {
   const task = writeQueue.then(async () => {
+    if (pgPool) {
+      await ensurePgSchema();
+      await pgPool.query(
+        `INSERT INTO classroom_state (id, payload, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+        ['classroom_store', JSON.stringify(store)]
+      );
+      return;
+    }
+
     await ensureDataDir();
     const tmpFile = path.resolve(
       DATA_DIR,
@@ -502,6 +629,7 @@ function sanitizeTaskMistakeCounts(raw: unknown): Record<string, number> {
     const validKey =
       key === 'assigned' ||
       key === 'quiz' ||
+      key === 'word' ||
       /^mission:(easy-warmup|mid-bee|rocket-hard|compare-quest)$/.test(key) ||
       /^table:(10|[1-9])$/.test(key);
     if (!validKey) continue;
@@ -609,6 +737,11 @@ function sanitizeActivity(raw: unknown): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
+function sanitizeWishNote(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
 function getEnvTeacherPasscode(): string {
   return (process.env.TEACHER_PASSCODE || '').trim();
 }
@@ -642,6 +775,7 @@ function toTeacherStudentSummary(record: StudentRecord) {
     parentStars: record.parentStars,
     totalStarsEarned: record.totalStarsEarned,
     starGifts: record.starGifts,
+    wishNote: record.wishNote || '',
     gamesPlayed: record.gamesPlayed,
     lastActivity: record.lastActivity,
     recentActivities: record.recentActivities,
@@ -674,6 +808,7 @@ function toParentReport(record: StudentRecord, store?: ClassroomStore) {
     parentStars: record.parentStars,
     totalStarsEarned: record.totalStarsEarned,
     starGifts: record.starGifts,
+    wishNote: record.wishNote || '',
     gamesPlayed: record.gamesPlayed,
     lastActivity: record.lastActivity,
     recentActivities: (record.recentActivities || []).slice(0, 12),
@@ -683,12 +818,13 @@ function toParentReport(record: StudentRecord, store?: ClassroomStore) {
 }
 
 async function createApp() {
+  await resolvePersistentSigningSecret();
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    res.json({ ok: true, storage: pgPool ? 'postgres' : 'file' });
   });
 
   // Public non-PII class overview: daily homework assignment, class goal, top 5 star collectors
@@ -708,13 +844,14 @@ async function createApp() {
           }
           return b.completedTables.length - a.completedTables.length;
         })
-        .slice(0, 5)
+        .slice(0, 15)
         .map((s) => ({
           id: s.id,
           name: s.name,
           avatarId: s.avatarId || 'owl',
           totalStarsEarned: s.totalStarsEarned,
           completedCount: s.completedTables.length,
+          wishNote: s.wishNote || '',
         }));
 
       res.json({
@@ -827,6 +964,7 @@ async function createApp() {
           parentStars: student.parentStars,
           totalStarsEarned: student.totalStarsEarned,
           starGifts: student.starGifts,
+          wishNote: student.wishNote || '',
           gamesPlayed: student.gamesPlayed,
         },
       });
@@ -914,6 +1052,7 @@ async function createApp() {
         parentStars: 0,
         totalStarsEarned: 0,
         starGifts: [],
+        wishNote: '',
         gamesPlayed: 0,
         lastActivity: 'Шинээр бүртгэгдлээ',
         recentActivities: [
@@ -1054,6 +1193,9 @@ async function createApp() {
       const incomingActiveDays = sanitizeActiveDays(req.body?.activeDays);
       if (req.body?.avatarId !== undefined) {
         student.avatarId = sanitizeAvatarId(req.body.avatarId);
+      }
+      if (req.body?.wishNote !== undefined) {
+        student.wishNote = sanitizeWishNote(req.body.wishNote);
       }
       const quizHighScore = clampNonNegInt(req.body?.quizHighScore, 500);
       const quizBestStreak = clampNonNegInt(req.body?.quizBestStreak, 500);
@@ -1210,6 +1352,7 @@ async function createApp() {
         parentStars: student.parentStars,
         totalStarsEarned: student.totalStarsEarned,
         starGifts: student.starGifts,
+        wishNote: student.wishNote || '',
       });
     } catch {
       res.status(500).json({ error: 'Явц хадгалахад алдаа гарлаа.' });
@@ -1713,6 +1856,7 @@ async function createApp() {
             parentStars: 0,
             totalStarsEarned: 0,
             starGifts: [],
+            wishNote: '',
             gamesPlayed: 0,
             lastActivity: 'Багш нэрсийн жагсаалтад нэмлээ',
             recentActivities: [

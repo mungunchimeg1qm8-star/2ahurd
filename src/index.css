@@ -51,10 +51,13 @@
     visibility: hidden;
   }
   #printable-login-cards,
-  #printable-login-cards * {
+  #printable-login-cards *,
+  .print-target,
+  .print-target * {
     visibility: visible;
   }
-  #printable-login-cards {
+  #printable-login-cards,
+  .print-target {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -65,4 +68,5 @@
     display: none !important;
   }
 }
+
 

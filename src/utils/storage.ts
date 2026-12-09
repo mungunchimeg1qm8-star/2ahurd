@@ -57,6 +57,7 @@ export interface StudentProgress {
   parentStars: number;
   totalStarsEarned: number;
   starGifts: StarGiftItem[];
+  wishNote: string;
   gamesPlayed: number;
   muted: boolean;
 }
@@ -90,6 +91,7 @@ export const DEFAULT_PROGRESS: StudentProgress = {
   parentStars: 0,
   totalStarsEarned: 0,
   starGifts: [],
+  wishNote: '',
   gamesPlayed: 0,
   muted: false,
 };
@@ -231,6 +233,8 @@ export function loadProgress(): StudentProgress {
       parentStars,
       totalStarsEarned: earnedStars + teacherStars + parentStars,
       starGifts: Array.isArray(parsed.starGifts) ? parsed.starGifts : [],
+      wishNote:
+        typeof parsed.wishNote === 'string' ? parsed.wishNote.slice(0, 80) : '',
     };
   } catch {
     return DEFAULT_PROGRESS;

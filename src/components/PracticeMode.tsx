@@ -18,6 +18,7 @@ import {
   TABLE_THEMES,
   generateChoices,
   getRandomQuestion,
+  pickWordProblemTemplate,
 } from '../data/tables';
 import { DailyAssignment } from '../utils/storage';
 import { sound } from '../utils/sound';
@@ -51,7 +52,7 @@ interface PracticeModeProps {
 }
 
 type TableFilter = 'core' | 'all' | 'assigned' | 'mistakes' | number;
-type QuestionStyle = 'product' | 'missing' | 'truefalse' | 'compare';
+type QuestionStyle = 'product' | 'missing' | 'truefalse' | 'compare' | 'word';
 
 interface BuiltProblem {
   style: QuestionStyle;
@@ -66,6 +67,10 @@ interface BuiltProblem {
   rightA: number;
   rightB: number;
   compareSymbol: '<' | '=' | '>';
+  // For word problems
+  wordText: string;
+  wordEmoji: string;
+  wordItemLabel: string;
 }
 
 function generateMissingFactorChoices(targetFactor: number): number[] {
@@ -123,6 +128,8 @@ function buildProblem(
       ? generateMissingFactorChoices(q.b)
       : generateChoices(q.a, q.b);
 
+  const wordData = pickWordProblemTemplate(q.a, q.b);
+
   return {
     style,
     a: q.a,
@@ -134,6 +141,9 @@ function buildProblem(
     rightA,
     rightB,
     compareSymbol,
+    wordText: wordData.text,
+    wordEmoji: wordData.emoji,
+    wordItemLabel: wordData.itemLabel,
   };
 }
 
@@ -424,11 +434,15 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
       ? `mission:${activeMission.id}`
       : filter === 'assigned'
       ? 'assigned'
+      : problem.style === 'word'
+      ? 'word'
       : `table:${problem.a}`;
     const taskLabel = activeMission
       ? `${activeMission.emoji} ${activeMission.title}`
       : filter === 'assigned'
       ? '📌 Өдрийн даалгавар'
+      : problem.style === 'word'
+      ? '📝 Өгүүлбэртэй бодлого'
       : `${problem.a}-ийн хүрдний дасгал`;
     onRecordAnswer(problem.a, problem.b, false, {
       wrongGiven,
@@ -441,7 +455,10 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
 
   const handleNumericPick = (chosenValue: number) => {
     if (status === 'correct') return;
-    const expected = problem.style === 'product' ? problem.answer : problem.b;
+    const expected =
+      problem.style === 'product' || problem.style === 'word'
+        ? problem.answer
+        : problem.b;
     if (chosenValue === expected) {
       recordCorrectSuccess();
     } else {
@@ -721,6 +738,17 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
             >
               Жиших (&lt; = &gt;)
             </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStyle('word')}
+              className={`px-3 py-1.5 rounded-xl font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer ${
+                !activeMission && questionStyle === 'word'
+                  ? 'bg-indigo-500 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              📝 Өгүүлбэртэй
+            </button>
           </div>
 
           {!activeMission && typeof filter === 'number' && (
@@ -843,6 +871,44 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
               </div>
             )}
 
+            {problem.style === 'word' && (
+              <div className="space-y-4">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-white/90 border border-slate-200 text-xs font-display font-extrabold text-indigo-800">
+                  <span className="text-base" aria-hidden="true">
+                    {problem.wordEmoji}
+                  </span>
+                  <span>Өгүүлбэртэй бодлого</span>
+                </div>
+                <p className="font-display text-xl sm:text-2xl font-black text-slate-900 leading-snug text-balance">
+                  {problem.wordText}
+                </p>
+                {/* Illustrated Story Group Blocks */}
+                <div className="flex flex-wrap gap-2 justify-center pt-1">
+                  {Array.from({ length: problem.a }).map((_, gIdx) => (
+                    <div
+                      key={gIdx}
+                      className="bg-white/95 border border-slate-200 rounded-xl px-2 py-1.5 flex flex-wrap gap-0.5 justify-center max-w-[110px] shadow-2xs"
+                    >
+                      {Array.from({ length: problem.b }).map((__, iIdx) => (
+                        <span
+                          key={iIdx}
+                          className="text-sm sm:text-base leading-none"
+                          aria-hidden="true"
+                        >
+                          {problem.wordEmoji}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+                {status === 'correct' && (
+                  <div className="font-display text-2xl sm:text-3xl font-black text-emerald-700 tabular-nums">
+                    {problem.a} × {problem.b} = {problem.answer} {problem.wordItemLabel}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Feedback Message */}
             <div className="min-h-[36px] mt-4 flex items-center justify-center">
               {status === 'correct' && (
@@ -860,6 +926,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                 <p className="text-sm sm:text-base text-slate-500">
                   {problem.style === 'product'
                     ? 'Зөв үржвэрийг сонгох эсвэл доор бичээрэй'
+                    : problem.style === 'word'
+                    ? 'Өгүүлбэрийг уншиж, зургийг тоолоод зөв хариуг олоорой'
                     : problem.style === 'missing'
                     ? 'Асуултын тэмдгийн оронд тохирох тоог олоорой'
                     : problem.style === 'truefalse'
@@ -912,12 +980,16 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
           )}
 
           {/* Answer Controls by Problem Style */}
-          {(problem.style === 'product' || problem.style === 'missing') && (
+          {(problem.style === 'product' ||
+            problem.style === 'missing' ||
+            problem.style === 'word') && (
             <>
               <div className="grid grid-cols-2 gap-3.5 mb-6">
                 {problem.choices.map((choice, idx) => {
                   const expected =
-                    problem.style === 'product' ? problem.answer : problem.b;
+                    problem.style === 'product' || problem.style === 'word'
+                      ? problem.answer
+                      : problem.b;
                   const isWrongTried = wrongPicks.includes(choice);
                   const isCorrectPick =
                     status === 'correct' && choice === expected;
@@ -963,7 +1035,9 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                     onChange={(e) => setTypedAnswer(e.target.value)}
                     disabled={status === 'correct'}
                     placeholder={
-                      problem.style === 'product' ? 'Жишээ нь: 24' : 'Жишээ нь: 6'
+                      problem.style === 'product' || problem.style === 'word'
+                        ? 'Жишээ нь: 24'
+                        : 'Жишээ нь: 6'
                     }
                     className="flex-1 min-h-[48px] px-4 rounded-xl border-2 border-slate-200 bg-slate-50 font-display text-xl font-bold text-slate-900 tabular-nums focus:bg-white focus:border-sky-400 focus:outline-none"
                   />

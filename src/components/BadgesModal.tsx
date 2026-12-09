@@ -1,5 +1,14 @@
 import React, { useState } from 'react';
-import { X, Award, RotateCcw, Flame, Lock, Check } from 'lucide-react';
+import {
+  X,
+  Award,
+  RotateCcw,
+  Flame,
+  Lock,
+  Check,
+  Download,
+  Printer,
+} from 'lucide-react';
 import {
   ALL_TABLES,
   AVATARS,
@@ -35,6 +44,107 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
   const dailyStreak = calculateDailyStreak(progress.activeDays);
   const recentDays = getRecent7Days(progress.activeDays);
   const currentAvatar = getAvatarById(progress.avatarId);
+  const all10Mastered = ALL_TABLES.every((n) =>
+    progress.completedTables.includes(n)
+  );
+  const displayName = progress.studentName.trim() || '2а ангийн сурагч';
+  const todayLabel = new Intl.DateTimeFormat('mn-MN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+  const handleDownloadDiplomaPng = () => {
+    sound.playCelebrate();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 840;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Warm parchment background
+    const bgGrad = ctx.createLinearGradient(0, 0, 1200, 840);
+    bgGrad.addColorStop(0, '#FFFDF5');
+    bgGrad.addColorStop(1, '#FEF9E7');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, 1200, 840);
+
+    // Outer navy & inner gold borders
+    ctx.strokeStyle = '#1E3A8A';
+    ctx.lineWidth = 18;
+    ctx.strokeRect(32, 32, 1136, 776);
+
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(56, 56, 1088, 728);
+
+    // Header ribbon
+    ctx.fillStyle = '#1E3A8A';
+    ctx.fillRect(240, 88, 720, 56);
+    ctx.fillStyle = '#FEF3C7';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🌟 2А АНГИ · ХҮРДНИЙ ЕРТӨНЦ 🌟', 600, 124);
+
+    // Main Diploma Title
+    ctx.fillStyle = '#B45309';
+    ctx.font = '900 68px sans-serif';
+    ctx.fillText('ӨРГӨМЖЛӨЛ', 600, 232);
+
+    ctx.fillStyle = '#1E3A8A';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillText('🏆 «ХҮРДНИЙ АВАРГА» 🏆', 600, 294);
+
+    // Divider line
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(220, 326);
+    ctx.lineTo(980, 326);
+    ctx.stroke();
+
+    // Student Name
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '900 54px sans-serif';
+    ctx.fillText(`${currentAvatar.emoji} ${displayName}`, 600, 412);
+
+    // Body lines
+    ctx.fillStyle = '#334155';
+    ctx.font = '600 28px sans-serif';
+    ctx.fillText(
+      '1-ээс 10 хүртэлх үржүүлэх хүрдийг бүрэн цээжилж,',
+      600,
+      490
+    );
+    ctx.fillText(
+      `нийт ${progress.totalStarsEarned} од цуглуулсан тул`,
+      600,
+      534
+    );
+    ctx.fillStyle = '#B45309';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.fillText(
+      '«ХҮРДНИЙ АВАРГА» цолоор шагнаж баталгаажуулав.',
+      600,
+      584
+    );
+
+    // Footer seal & date
+    ctx.fillStyle = '#1E3A8A';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Огноо: ${todayLabel}`, 120, 710);
+
+    ctx.textAlign = 'right';
+    ctx.fillText('2а ангийн Хүрдний ертөнц 🏅', 1080, 710);
+
+    const link = document.createElement('a');
+    link.download = 'hurdnii-avarga-orgomjlol.png';
+    link.href = canvas.toDataURL('image/png');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   const achievements = [
     {
@@ -329,6 +439,92 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
               </div>
             ))}
           </div>
+        </div>
+
+        {/* Printable & Downloadable Champion Diploma (Unlocked at 10/10 tables) */}
+        <div className="mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-base font-extrabold text-slate-800">
+              🏆 «Хүрдний аварга» өргөмжлөл
+            </h3>
+            <span className="text-xs font-bold text-amber-800 tabular-nums">
+              {progress.completedTables.length}/10 хүрд цээжилсэн
+            </span>
+          </div>
+
+          {all10Mastered ? (
+            <div className="space-y-3">
+              <div className="print-target rounded-2xl border-4 border-amber-400 bg-gradient-to-b from-[#FFFDF5] to-[#FEF9E7] p-5 sm:p-6 text-center shadow-sm relative overflow-hidden">
+                <div className="inline-block px-4 py-1 rounded-lg bg-blue-900 text-amber-100 font-display font-extrabold text-xs tracking-wider mb-3">
+                  🌟 2А АНГИ · ХҮРДНИЙ ЕРТӨНЦ 🌟
+                </div>
+                <div className="font-display text-2xl sm:text-3xl font-black text-amber-700 tracking-wide">
+                  ӨРГӨМЖЛӨЛ
+                </div>
+                <div className="font-display text-sm sm:text-base font-extrabold text-blue-950 mt-0.5 mb-3">
+                  🏆 «ХҮРДНИЙ АВАРГА» 🏆
+                </div>
+                <div className="border-y border-amber-300 py-3 my-2">
+                  <div className="font-display text-xl sm:text-2xl font-black text-slate-900">
+                    {currentAvatar.emoji} {displayName}
+                  </div>
+                </div>
+                <p className="text-xs sm:text-sm text-slate-700 max-w-md mx-auto leading-relaxed mt-2">
+                  1-ээс 10 хүртэлх үржүүлэх хүрдийг бүрэн цээжилж, нийт{' '}
+                  <strong className="text-amber-700">
+                    {progress.totalStarsEarned} ⭐
+                  </strong>{' '}
+                  цуглуулсан тул «Хүрдний аварга» цолоор шагнав.
+                </p>
+                <div className="mt-4 pt-3 border-t border-amber-200/80 flex items-center justify-between text-xs font-bold text-blue-950 tabular-nums">
+                  <span>Огноо: {todayLabel}</span>
+                  <span>2а ангийн Хүрдний ертөнц 🏅</span>
+                </div>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadDiplomaPng}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 border-b-[3px] border-amber-600 text-slate-950 hover:bg-amber-300 font-display font-extrabold text-xs sm:text-sm cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Зураг татах (PNG)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    window.print();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 border-b-[3px] border-sky-700 text-white hover:bg-sky-600 font-display font-extrabold text-xs sm:text-sm cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Хэвлэх</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border-2 border-dashed border-amber-300 bg-amber-50/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span className="text-2xl leading-none" aria-hidden="true">
+                  📜
+                </span>
+                <div>
+                  <div className="font-display font-extrabold text-sm text-slate-900">
+                    1–10 хүрдийг бүрэн цээжлээд өргөмжлөлөө нээгээрэй!
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    Одоогийн ахиц: {progress.completedTables.length}/10 хүрд (дутуу:{' '}
+                    {10 - progress.completedTables.length} хүрд)
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-800 shrink-0">
+                <Lock className="w-3.5 h-3.5" /> Түгжээтэй
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}

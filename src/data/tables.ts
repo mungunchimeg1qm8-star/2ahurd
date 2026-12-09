@@ -331,3 +331,100 @@ export function getAvatarById(id?: string | null): AvatarOption {
   return AVATARS.find((a) => a.id === id) || AVATARS[0];
 }
 
+export interface WordProblemTemplate {
+  emoji: string;
+  groupEmoji: string;
+  itemLabel: string;
+  groupLabel: string;
+  buildText: (a: number, b: number) => string;
+}
+
+export const WORD_PROBLEM_TEMPLATES: WordProblemTemplate[] = [
+  {
+    emoji: '✏️',
+    groupEmoji: '📦',
+    itemLabel: 'харандаа',
+    groupLabel: 'хайрцаг',
+    buildText: (a, b) =>
+      `Нэг хайрцагт ${b} ширхэг өнгийн харандаа байдаг. ${a} хайрцагт нийт хэдэн харандаа байх вэ?`,
+  },
+  {
+    emoji: '🍎',
+    groupEmoji: '🧺',
+    itemLabel: 'алим',
+    groupLabel: 'сагс',
+    buildText: (a, b) =>
+      `Нэг сагсанд ${b} улаан алим хийжээ. Ийм ${a} сагсанд нийт хэдэн алим байх вэ?`,
+  },
+  {
+    emoji: '🌸',
+    groupEmoji: '🏺',
+    itemLabel: 'цэцэг',
+    groupLabel: 'ваар',
+    buildText: (a, b) =>
+      `Ваар бүрт ${b} ширхэг цэцэг хийв. ${a} вааранд нийт хэдэн цэцэг байх вэ?`,
+  },
+  {
+    emoji: '📓',
+    groupEmoji: '🎒',
+    itemLabel: 'дэвтэр',
+    groupLabel: 'цүнх',
+    buildText: (a, b) =>
+      `Цүнх бүрт ${b} шинэ дэвтэр хийжээ. ${a} цүнхэнд нийт хэдэн дэвтэр байх вэ?`,
+  },
+  {
+    emoji: '🐥',
+    groupEmoji: '🪺',
+    itemLabel: 'дэгдээхэй',
+    groupLabel: 'үүр',
+    buildText: (a, b) =>
+      `Үүр бүрт ${b} шар дэгдээхэй сууна. ${a} үүрэнд нийт хэдэн дэгдээхэй байна вэ?`,
+  },
+  {
+    emoji: '🍪',
+    groupEmoji: '🍽️',
+    itemLabel: 'жигнэмэг',
+    groupLabel: 'таваг',
+    buildText: (a, b) =>
+      `Таваг бүрт ${b} амттай жигнэмэг тавьжээ. ${a} тавганд нийт хэдэн жигнэмэг байх вэ?`,
+  },
+  {
+    emoji: '🎈',
+    groupEmoji: '🎁',
+    itemLabel: 'бөмбөлөг',
+    groupLabel: 'багц',
+    buildText: (a, b) =>
+      `Багц бүрт ${b} өнгийн бөмбөлөг бий. ${a} багцад нийт хэдэн бөмбөлөг байх вэ?`,
+  },
+  {
+    emoji: '🚗',
+    groupEmoji: '📦',
+    itemLabel: 'машин',
+    groupLabel: 'хайрцаг',
+    buildText: (a, b) =>
+      `Хайрцаг бүрт ${b} тоглоомон машин байна. ${a} хайрцагт нийт хэдэн машин байх вэ?`,
+  },
+];
+
+export function pickWordProblemTemplate(
+  a: number,
+  b: number
+): {
+  text: string;
+  emoji: string;
+  groupEmoji: string;
+  itemLabel: string;
+} {
+  const tpl =
+    WORD_PROBLEM_TEMPLATES[
+      Math.floor(Math.random() * WORD_PROBLEM_TEMPLATES.length)
+    ];
+  return {
+    text: tpl.buildText(a, b),
+    emoji: tpl.emoji,
+    groupEmoji: tpl.groupEmoji,
+    itemLabel: tpl.itemLabel,
+  };
+}
+
+

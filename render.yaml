@@ -15,3 +15,5 @@ services:
         generateValue: true
       - key: TEACHER_PASSCODE
         sync: false
+      - key: DATABASE_URL
+        sync: false

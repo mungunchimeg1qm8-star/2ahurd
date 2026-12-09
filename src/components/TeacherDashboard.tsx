@@ -22,6 +22,7 @@ import {
   Target,
   AlertTriangle,
   Clock,
+  Download,
 } from 'lucide-react';
 import { ALL_TABLES, STAR_MISSIONS, getAvatarById } from '../data/tables';
 import {
@@ -84,6 +85,7 @@ export interface StudentSummary {
 function getTaskLabel(taskKey: string): string {
   if (taskKey === 'assigned') return '📌 Өдрийн даалгавар';
   if (taskKey === 'quiz') return '⚡ Хурдны тэмцээн';
+  if (taskKey === 'word') return '📝 Өгүүлбэртэй бодлого';
   if (taskKey.startsWith('mission:')) {
     const missionId = taskKey.slice('mission:'.length);
     const mission = STAR_MISSIONS.find((m) => m.id === missionId);
@@ -224,8 +226,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     text: string;
   } | null>(null);
 
-  // Printable login cards modal state
+  // Printable login cards & class report modal state
   const [showPrintCards, setShowPrintCards] = useState<boolean>(false);
+  const [showPrintReport, setShowPrintReport] = useState<boolean>(false);
 
   const shareUrl =
     typeof window !== 'undefined' ? window.location.origin : '';
@@ -1234,6 +1237,88 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     } catch {
       // Ignore
     }
+  };
+
+  const handleDownloadCsvReport = () => {
+    sound.playPop();
+    const csvCell = (val: string | number) => {
+      let str = String(val ?? '');
+      if (typeof val === 'string' && /^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      if (/[",\r\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const headers = [
+      '№',
+      'Сурагчийн нэр',
+      'Үнэлгээ',
+      'Цээжилсэн хүрд (/10)',
+      'Цээжилсэн хүрдүүд',
+      'Өдрийн даалгавар',
+      'Нийт зөв хариулт',
+      'Хурдны тэмцээний дээд оноо',
+      'Нийт од',
+      'Дасгалын од',
+      'Багшийн од',
+      'Эцэг эхийн од',
+      'Алдсан бодлогууд',
+      'Сүүлийн идэвх',
+    ];
+
+    const rows = evaluatedStudents.map((s, idx) => {
+      const status = getEvaluationStatus(s).label;
+      const assignInfo = getDailyAssignmentInfo(s);
+      const assignText = assignInfo
+        ? `${assignInfo.correct}/${assignInfo.goal} (${
+            assignInfo.status === 'done'
+              ? 'Гүйцэтгэсэн'
+              : assignInfo.status === 'in_progress'
+              ? 'Хийж буй'
+              : 'Эхлээгүй'
+          })`
+        : '—';
+      const mistakesText = Object.entries(getStudentMistakesMap(s))
+        .filter(([, c]) => c > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([k, c]) => `${k.replace('x', '×')}(${c})`)
+        .join('; ');
+
+      return [
+        idx + 1,
+        s.name,
+        status,
+        s.completedTables.length,
+        s.completedTables.join(', ') || '—',
+        assignText,
+        s.totalCorrectAnswers,
+        s.quizHighScore,
+        s.totalStarsEarned,
+        s.earnedStars ?? Math.max(0, s.totalStarsEarned - (s.teacherStars || 0) - (s.parentStars || 0)),
+        s.teacherStars || 0,
+        s.parentStars || 0,
+        mistakesText || 'Алдаагүй',
+        s.lastActivity || '',
+      ]
+        .map(csvCell)
+        .join(',');
+    });
+
+    const csvContent = '\uFEFF' + [headers.map(csvCell).join(','), ...rows].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    link.download = `2a-angi-ahits-${dateSlug}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -2347,7 +2432,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         <button
                           type="button"
                           onClick={handleCopyEvaluationReport}
-                          className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             copiedReport
                               ? 'bg-emerald-500 text-white'
                               : 'bg-sky-500 text-white hover:bg-sky-600'
@@ -2364,6 +2449,27 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                               <span>Дүгнэлт хуулах</span>
                             </>
                           )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleDownloadCsvReport}
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Excel (CSV)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sound.playPop();
+                            setShowPrintReport(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-slate-800 text-white hover:bg-slate-900 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Тайлан хэвлэх</span>
                         </button>
                       </div>
                     </div>
@@ -4170,6 +4276,125 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Printable A4 Class Grade & Progress Report Modal */}
+      {showPrintReport && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ангийн дүнгийн тайлан хэвлэх"
+        >
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 space-y-4">
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-display text-xl font-black text-slate-900">
+                  🖨️ 2а ангийн Хүрдний ахицын тайлан ({evaluatedStudents.length} сурагч)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Цаасан дээр хэвлэх эсвэл PDF хэлбэрээр хадгалах цэвэр загвар
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    window.print();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white hover:bg-sky-600 font-display font-extrabold text-sm cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Хэвлэх / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPrintReport(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold text-sm cursor-pointer"
+                >
+                  Хаах
+                </button>
+              </div>
+            </div>
+
+            <div className="print-target space-y-4 text-slate-900">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b-2 border-slate-800 pb-3">
+                <div>
+                  <h4 className="font-display text-xl font-black">
+                    2а анги — Хүрдний ертөнц ахицын тайлан
+                  </h4>
+                  <p className="text-xs text-slate-600">
+                    Идэвхтэй сурагч: {activeStudentsCount}/{students.length} · Дундаж хүрд: {avgCompletedTables}/10 · 8+ хүрд цээжилсэн: {fullMastersCount} · Нийт од: {totalClassStars} ⭐
+                  </p>
+                </div>
+                <div className="text-xs font-bold text-slate-700 tabular-nums">
+                  Огноо:{' '}
+                  {new Intl.DateTimeFormat('mn-MN', {
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                  }).format(new Date())}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 border-b-2 border-slate-300 font-display font-extrabold">
+                      <th className="py-2 px-2">№</th>
+                      <th className="py-2 px-2">Сурагч</th>
+                      <th className="py-2 px-2">Түвшин</th>
+                      <th className="py-2 px-2 text-center">Хүрд</th>
+                      <th className="py-2 px-2 text-center">Зөв бодлого</th>
+                      <th className="py-2 px-2 text-center">Дээд оноо</th>
+                      <th className="py-2 px-2 text-center">Нийт од</th>
+                      <th className="py-2 px-2">Алдсан бодлогууд</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {evaluatedStudents.map((s, idx) => {
+                      const status = getEvaluationStatus(s).label;
+                      const topErrs = Object.entries(getStudentMistakesMap(s))
+                        .filter(([, c]) => c > 0)
+                        .sort((a, b) => b[1] - a[1])
+                        .slice(0, 4)
+                        .map(([k, c]) => `${k.replace('x', '×')}(${c})`)
+                        .join(', ');
+                      return (
+                        <tr
+                          key={s.id}
+                          className="border-b border-slate-200 even:bg-slate-50/70"
+                        >
+                          <td className="py-2 px-2 tabular-nums font-bold">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2 px-2 font-bold">{s.name}</td>
+                          <td className="py-2 px-2">{status}</td>
+                          <td className="py-2 px-2 text-center tabular-nums font-bold">
+                            {s.completedTables.length}/10
+                          </td>
+                          <td className="py-2 px-2 text-center tabular-nums">
+                            {s.totalCorrectAnswers}
+                          </td>
+                          <td className="py-2 px-2 text-center tabular-nums">
+                            {s.quizHighScore}
+                          </td>
+                          <td className="py-2 px-2 text-center tabular-nums font-bold">
+                            {s.totalStarsEarned} ⭐
+                          </td>
+                          <td className="py-2 px-2 text-slate-600">
+                            {topErrs || 'Алдаагүй'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>

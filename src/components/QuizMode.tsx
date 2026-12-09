@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Timer, Flame, Trophy, RotateCcw, Play, Star } from 'lucide-react';
+import { Timer, Flame, Trophy, RotateCcw, Play, Star, Swords } from 'lucide-react';
 import {
   ALL_TABLES,
   CORE_TABLES,
@@ -8,6 +8,7 @@ import {
   getRandomQuestion,
 } from '../data/tables';
 import { sound } from '../utils/sound';
+import { DuelMode } from './DuelMode';
 
 interface QuizModeProps {
   highScore: number;
@@ -36,6 +37,7 @@ export const QuizMode: React.FC<QuizModeProps> = ({
   onFinishQuiz,
   onRecordMistake,
 }) => {
+  const [subMode, setSubMode] = useState<'solo' | 'duel'>('solo');
   const [phase, setPhase] = useState<'ready' | 'playing' | 'finished'>('ready');
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
   const [timeLeft, setTimeLeft] = useState<number>(QUIZ_DURATION);
@@ -175,8 +177,67 @@ export const QuizMode: React.FC<QuizModeProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  if (subMode === 'duel') {
+    return (
+      <div className="space-y-4">
+        <div className="flex justify-center">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                sound.playPop();
+                setSubMode('solo');
+              }}
+              className="px-4 py-2 rounded-xl text-xs sm:text-sm font-display font-extrabold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              ⚡ Ганцаарчилсан (60 сек)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sound.playPop();
+                setSubMode('duel');
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-display font-extrabold bg-white text-indigo-700 shadow-xs cursor-pointer"
+            >
+              <Swords className="w-4 h-4" />
+              <span>2 тоглогчийн дуэль</span>
+            </button>
+          </div>
+        </div>
+        <DuelMode />
+      </div>
+    );
+  }
+
   if (phase === 'ready') {
     return (
+      <div className="space-y-4">
+        <div className="flex justify-center">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                sound.playPop();
+                setSubMode('solo');
+              }}
+              className="px-4 py-2 rounded-xl text-xs sm:text-sm font-display font-extrabold bg-white text-amber-800 shadow-xs cursor-pointer"
+            >
+              ⚡ Ганцаарчилсан (60 сек)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sound.playPop();
+                setSubMode('duel');
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-display font-extrabold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              <Swords className="w-4 h-4" />
+              <span>2 тоглогчийн дуэль</span>
+            </button>
+          </div>
+        </div>
       <section className="max-w-2xl mx-auto bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-8 shadow-sm text-center">
         <div className="w-16 h-16 rounded-3xl bg-amber-100 flex items-center justify-center text-4xl mx-auto mb-4">
           🚀
@@ -245,6 +306,7 @@ export const QuizMode: React.FC<QuizModeProps> = ({
           <span>Тэмцээн эхлүүлэх!</span>
         </button>
       </section>
+      </div>
     );
   }
 
