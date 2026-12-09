@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(__dirname, 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'classroom.json');
 const SECRET_FILE = path.resolve(DATA_DIR, '.signing-secret');
 const PORT = Number(process.env.PORT) || 3000;
@@ -50,6 +52,30 @@ interface StarGift {
   timestamp: string;
 }
 
+interface DailyAssignment {
+  tables: number[];
+  title: string;
+  updatedAt: string;
+}
+
+interface MistakeLogItem {
+  id: string;
+  fact: string;
+  expected: string;
+  given: string;
+  mode: 'practice' | 'quiz';
+  taskKey?: string;
+  taskLabel?: string;
+  timestamp: string;
+}
+
+interface AssignmentProgress {
+  assignmentUpdatedAt: string;
+  correctCount: number;
+  wrongCount: number;
+  tablesSolved: Record<string, number>;
+}
+
 interface StudentRecord {
   id: string;
   name: string;
@@ -60,9 +86,16 @@ interface StudentRecord {
   parentLogin: string | null;
   parentPasswordHash: string | null;
   tokenHash: string;
+  avatarId: string;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
   missionCompletions: Record<string, number>;
+  mistakeCounts: Record<string, number>;
+  mistakeHistory: Record<string, number>;
+  taskMistakeCounts: Record<string, number>;
+  recentMistakes: MistakeLogItem[];
+  assignmentProgress: AssignmentProgress | null;
+  activeDays: string[];
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -81,6 +114,8 @@ interface StudentRecord {
 
 interface ClassroomStore {
   teacherPasscodeHash: string | null;
+  dailyAssignment: DailyAssignment | null;
+  classStarGoal: number;
   students: Record<string, StudentRecord>;
 }
 
@@ -143,6 +178,28 @@ async function readStore(): Promise<ClassroomStore> {
         typeof parsed.teacherPasscodeHash === 'string'
           ? parsed.teacherPasscodeHash
           : null,
+      dailyAssignment:
+        parsed.dailyAssignment &&
+        typeof parsed.dailyAssignment === 'object' &&
+        Array.isArray(parsed.dailyAssignment.tables)
+          ? {
+              tables: sanitizeCompletedTables(parsed.dailyAssignment.tables),
+              title:
+                typeof parsed.dailyAssignment.title === 'string'
+                  ? parsed.dailyAssignment.title.slice(0, 80)
+                  : '',
+              updatedAt:
+                typeof parsed.dailyAssignment.updatedAt === 'string'
+                  ? parsed.dailyAssignment.updatedAt
+                  : new Date().toISOString(),
+            }
+          : null,
+      classStarGoal:
+        typeof parsed.classStarGoal === 'number' &&
+        Number.isFinite(parsed.classStarGoal) &&
+        parsed.classStarGoal >= 50
+          ? Math.min(Math.floor(parsed.classStarGoal), 50000)
+          : 500,
       students:
         parsed.students && typeof parsed.students === 'object'
           ? parsed.students
@@ -173,6 +230,7 @@ async function readStore(): Promise<ClassroomStore> {
       if (typeof student.parentPasswordHash !== 'string') {
         student.parentPasswordHash = null;
       }
+      student.avatarId = sanitizeAvatarId(student.avatarId);
       if (typeof student.teacherStars !== 'number') {
         student.teacherStars = 0;
       }
@@ -193,13 +251,30 @@ async function readStore(): Promise<ClassroomStore> {
       student.missionCompletions = sanitizeMissionCompletions(
         student.missionCompletions
       );
+      student.mistakeCounts = sanitizeMistakeCounts(student.mistakeCounts);
+      student.mistakeHistory = sanitizeMistakeCounts(
+        student.mistakeHistory || student.mistakeCounts
+      );
+      student.taskMistakeCounts = sanitizeTaskMistakeCounts(
+        student.taskMistakeCounts
+      );
+      student.recentMistakes = sanitizeRecentMistakes(student.recentMistakes);
+      student.assignmentProgress = sanitizeAssignmentProgress(
+        student.assignmentProgress
+      );
+      student.activeDays = sanitizeActiveDays(student.activeDays);
     }
     if (mutated) {
       await writeStore(store);
     }
     return store;
   } catch {
-    return { teacherPasscodeHash: null, students: {} };
+    return {
+      teacherPasscodeHash: null,
+      dailyAssignment: null,
+      classStarGoal: 500,
+      students: {},
+    };
   }
 }
 
@@ -390,6 +465,140 @@ function sanitizeMissionCompletions(raw: unknown): Record<string, number> {
   return result;
 }
 
+const VALID_AVATAR_IDS = new Set([
+  'owl',
+  'rabbit',
+  'fox',
+  'tiger',
+  'rocket',
+  'unicorn',
+  'crown',
+]);
+
+function sanitizeAvatarId(raw: unknown): string {
+  if (typeof raw === 'string' && VALID_AVATAR_IDS.has(raw)) {
+    return raw;
+  }
+  return 'owl';
+}
+
+function sanitizeMistakeCounts(raw: unknown): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const match = key.match(/^(10|[1-9])x(10|[1-9])$/);
+    if (!match) continue;
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      result[key] = Math.min(Math.floor(val), 500);
+    }
+  }
+  return result;
+}
+
+function sanitizeTaskMistakeCounts(raw: unknown): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const validKey =
+      key === 'assigned' ||
+      key === 'quiz' ||
+      /^mission:(easy-warmup|mid-bee|rocket-hard|compare-quest)$/.test(key) ||
+      /^table:(10|[1-9])$/.test(key);
+    if (!validKey) continue;
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      result[key] = Math.min(Math.floor(val), 5000);
+    }
+  }
+  return result;
+}
+
+function sanitizeRecentMistakes(raw: unknown): MistakeLogItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: MistakeLogItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const fact = typeof obj.fact === 'string' ? obj.fact.trim().slice(0, 12) : '';
+    if (!/^(10|[1-9])[x×](10|[1-9])$/.test(fact)) continue;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim().slice(0, 64)
+        : crypto.randomUUID();
+    const expected =
+      typeof obj.expected === 'string' ? obj.expected.trim().slice(0, 20) : '';
+    const given =
+      typeof obj.given === 'string' ? obj.given.trim().slice(0, 20) : '';
+    const mode = obj.mode === 'quiz' ? 'quiz' : 'practice';
+    const taskKey =
+      typeof obj.taskKey === 'string' ? obj.taskKey.trim().slice(0, 40) : undefined;
+    const taskLabel =
+      typeof obj.taskLabel === 'string'
+        ? obj.taskLabel.replace(/\s+/g, ' ').trim().slice(0, 60)
+        : undefined;
+    const timestamp =
+      typeof obj.timestamp === 'string' && obj.timestamp.trim()
+        ? obj.timestamp.trim().slice(0, 40)
+        : new Date().toISOString();
+    items.push({
+      id,
+      fact: fact.replace('×', 'x'),
+      expected,
+      given,
+      mode,
+      ...(taskKey ? { taskKey } : {}),
+      ...(taskLabel ? { taskLabel } : {}),
+      timestamp,
+    });
+    if (items.length >= 25) break;
+  }
+  return items;
+}
+
+function sanitizeAssignmentProgress(raw: unknown): AssignmentProgress | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const assignmentUpdatedAt =
+    typeof obj.assignmentUpdatedAt === 'string'
+      ? obj.assignmentUpdatedAt.trim().slice(0, 40)
+      : '';
+  if (!assignmentUpdatedAt) return null;
+  return {
+    assignmentUpdatedAt,
+    correctCount: clampNonNegInt(obj.correctCount, 5000),
+    wrongCount: clampNonNegInt(obj.wrongCount, 5000),
+    tablesSolved: sanitizeTableCounts(obj.tablesSolved),
+  };
+}
+
+function sanitizeActiveDays(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const valid = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)) {
+      valid.add(item);
+    }
+  }
+  return Array.from(valid).sort().slice(-60);
+}
+
+function getTodayUlaanbaatar(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ulaanbaatar',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
 function clampNonNegInt(raw: unknown, max: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0;
   return Math.min(Math.floor(raw), max);
@@ -414,9 +623,16 @@ function toTeacherStudentSummary(record: StudentRecord) {
     hasStudentPassword: Boolean(record.studentPasswordHash),
     parentLogin: record.parentLogin,
     hasParentPassword: Boolean(record.parentPasswordHash),
+    avatarId: record.avatarId || 'owl',
     completedTables: record.completedTables,
     tableCorrectCounts: record.tableCorrectCounts,
     missionCompletions: record.missionCompletions || {},
+    mistakeCounts: record.mistakeCounts || {},
+    mistakeHistory: record.mistakeHistory || record.mistakeCounts || {},
+    taskMistakeCounts: record.taskMistakeCounts || {},
+    recentMistakes: record.recentMistakes || [],
+    assignmentProgress: record.assignmentProgress || null,
+    activeDays: record.activeDays || [],
     quizHighScore: record.quizHighScore,
     quizBestStreak: record.quizBestStreak,
     quizBestStars: record.quizBestStars,
@@ -434,15 +650,22 @@ function toTeacherStudentSummary(record: StudentRecord) {
   };
 }
 
-function toParentReport(record: StudentRecord) {
+function toParentReport(record: StudentRecord, store?: ClassroomStore) {
   return {
     id: record.id,
     name: record.name,
+    avatarId: record.avatarId || 'owl',
     parentLogin: record.parentLogin,
     hasParentPassword: Boolean(record.parentPasswordHash),
     completedTables: record.completedTables,
     tableCorrectCounts: record.tableCorrectCounts,
     missionCompletions: record.missionCompletions || {},
+    mistakeCounts: record.mistakeCounts || {},
+    mistakeHistory: record.mistakeHistory || record.mistakeCounts || {},
+    taskMistakeCounts: record.taskMistakeCounts || {},
+    recentMistakes: (record.recentMistakes || []).slice(0, 12),
+    assignmentProgress: record.assignmentProgress || null,
+    activeDays: record.activeDays || [],
     quizHighScore: record.quizHighScore,
     quizBestStreak: record.quizBestStreak,
     totalCorrectAnswers: record.totalCorrectAnswers,
@@ -454,16 +677,56 @@ function toParentReport(record: StudentRecord) {
     gamesPlayed: record.gamesPlayed,
     lastActivity: record.lastActivity,
     recentActivities: (record.recentActivities || []).slice(0, 12),
+    dailyAssignment: store?.dailyAssignment || null,
     updatedAt: record.updatedAt,
   };
 }
 
 async function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  // Public non-PII class overview: daily homework assignment, class goal, top 5 star collectors
+  app.get('/api/class/overview', async (_req: Request, res: Response) => {
+    try {
+      const store = await readStore();
+      const allStudents = Object.values(store.students);
+      const classTotalStars = allStudents.reduce(
+        (sum, s) => sum + (s.totalStarsEarned || 0),
+        0
+      );
+      const topStudents = [...allStudents]
+        .filter((s) => (s.totalStarsEarned || 0) > 0)
+        .sort((a, b) => {
+          if (b.totalStarsEarned !== a.totalStarsEarned) {
+            return b.totalStarsEarned - a.totalStarsEarned;
+          }
+          return b.completedTables.length - a.completedTables.length;
+        })
+        .slice(0, 5)
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          avatarId: s.avatarId || 'owl',
+          totalStarsEarned: s.totalStarsEarned,
+          completedCount: s.completedTables.length,
+        }));
+
+      res.json({
+        dailyAssignment: store.dailyAssignment,
+        classStarGoal: store.classStarGoal || 500,
+        classTotalStars,
+        totalStudents: allStudents.length,
+        topStudents,
+      });
+    } catch {
+      res.status(500).json({ error: 'Ангийн мэдээлэл уншихад алдаа гарлаа.' });
+    }
   });
 
   // Student logs in with either (username/phone + password) OR 4-digit studentCode
@@ -545,9 +808,16 @@ async function createApp() {
         studentLogin: student.studentLogin,
         hasStudentPassword: Boolean(student.studentPasswordHash),
         progress: {
+          avatarId: student.avatarId || 'owl',
           completedTables: student.completedTables,
           tableCorrectCounts: student.tableCorrectCounts,
           missionCompletions: student.missionCompletions || {},
+          mistakeCounts: student.mistakeCounts || {},
+          mistakeHistory: student.mistakeHistory || student.mistakeCounts || {},
+          taskMistakeCounts: student.taskMistakeCounts || {},
+          recentMistakes: student.recentMistakes || [],
+          assignmentProgress: student.assignmentProgress || null,
+          activeDays: student.activeDays || [],
           quizHighScore: student.quizHighScore,
           quizBestStreak: student.quizBestStreak,
           quizBestStars: student.quizBestStars,
@@ -625,9 +895,16 @@ async function createApp() {
         parentLogin: null,
         parentPasswordHash: null,
         tokenHash: hashToken(studentToken),
+        avatarId: 'owl',
         completedTables: [],
         tableCorrectCounts: {},
         missionCompletions: {},
+        mistakeCounts: {},
+        mistakeHistory: {},
+        taskMistakeCounts: {},
+        recentMistakes: [],
+        assignmentProgress: null,
+        activeDays: [],
         quizHighScore: 0,
         quizBestStreak: 0,
         quizBestStars: 0,
@@ -761,6 +1038,23 @@ async function createApp() {
       const incomingMissions = sanitizeMissionCompletions(
         req.body?.missionCompletions
       );
+      const incomingMistakes = sanitizeMistakeCounts(req.body?.mistakeCounts);
+      const incomingMistakeHistory = sanitizeMistakeCounts(
+        req.body?.mistakeHistory
+      );
+      const incomingTaskMistakeCounts = sanitizeTaskMistakeCounts(
+        req.body?.taskMistakeCounts
+      );
+      const incomingRecentMistakes = sanitizeRecentMistakes(
+        req.body?.recentMistakes
+      );
+      const incomingAssignmentProgress = sanitizeAssignmentProgress(
+        req.body?.assignmentProgress
+      );
+      const incomingActiveDays = sanitizeActiveDays(req.body?.activeDays);
+      if (req.body?.avatarId !== undefined) {
+        student.avatarId = sanitizeAvatarId(req.body.avatarId);
+      }
       const quizHighScore = clampNonNegInt(req.body?.quizHighScore, 500);
       const quizBestStreak = clampNonNegInt(req.body?.quizBestStreak, 500);
       const quizBestStars = clampNonNegInt(req.body?.quizBestStars, 3);
@@ -780,6 +1074,97 @@ async function createApp() {
         mergedMissions[mId] = Math.max(mergedMissions[mId] || 0, count);
       }
 
+      const daySet = new Set<string>([
+        ...(student.activeDays || []),
+        ...incomingActiveDays,
+      ]);
+      if (
+        req.body?.mistakeCounts !== undefined ||
+        totalCorrectAnswers > student.totalCorrectAnswers ||
+        gamesPlayed > student.gamesPlayed ||
+        activityText
+      ) {
+        if (
+          totalCorrectAnswers > student.totalCorrectAnswers ||
+          gamesPlayed > student.gamesPlayed ||
+          req.body?.recordActiveToday === true
+        ) {
+          daySet.add(getTodayUlaanbaatar());
+        }
+      }
+
+      if (req.body?.mistakeCounts !== undefined) {
+        student.mistakeCounts = incomingMistakes;
+      }
+
+      // Cumulative mistake history never decreases when retried
+      const mergedMistakeHistory: Record<string, number> = {
+        ...(student.mistakeHistory || {}),
+      };
+      for (const [k, c] of Object.entries(incomingMistakeHistory)) {
+        mergedMistakeHistory[k] = Math.max(mergedMistakeHistory[k] || 0, c);
+      }
+      for (const [k, c] of Object.entries(incomingMistakes)) {
+        mergedMistakeHistory[k] = Math.max(mergedMistakeHistory[k] || 0, c);
+      }
+      student.mistakeHistory = mergedMistakeHistory;
+
+      const mergedTaskMistakes: Record<string, number> = {
+        ...(student.taskMistakeCounts || {}),
+      };
+      for (const [tk, tc] of Object.entries(incomingTaskMistakeCounts)) {
+        mergedTaskMistakes[tk] = Math.max(mergedTaskMistakes[tk] || 0, tc);
+      }
+      student.taskMistakeCounts = mergedTaskMistakes;
+
+      if (incomingRecentMistakes.length > 0) {
+        const byId = new Map<string, MistakeLogItem>();
+        for (const m of [...incomingRecentMistakes, ...(student.recentMistakes || [])]) {
+          if (!byId.has(m.id)) {
+            byId.set(m.id, m);
+          }
+        }
+        student.recentMistakes = Array.from(byId.values())
+          .sort(
+            (a, b) =>
+              new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          )
+          .slice(0, 25);
+      }
+
+      if (incomingAssignmentProgress) {
+        const curAssign = student.assignmentProgress;
+        if (
+          !curAssign ||
+          curAssign.assignmentUpdatedAt !==
+            incomingAssignmentProgress.assignmentUpdatedAt
+        ) {
+          student.assignmentProgress = incomingAssignmentProgress;
+        } else {
+          const mergedSolved: Record<string, number> = {
+            ...curAssign.tablesSolved,
+          };
+          for (const [t, cnt] of Object.entries(
+            incomingAssignmentProgress.tablesSolved
+          )) {
+            mergedSolved[t] = Math.max(mergedSolved[t] || 0, cnt);
+          }
+          student.assignmentProgress = {
+            assignmentUpdatedAt: incomingAssignmentProgress.assignmentUpdatedAt,
+            correctCount: Math.max(
+              curAssign.correctCount,
+              incomingAssignmentProgress.correctCount
+            ),
+            wrongCount: Math.max(
+              curAssign.wrongCount,
+              incomingAssignmentProgress.wrongCount
+            ),
+            tablesSolved: mergedSolved,
+          };
+        }
+      }
+
+      student.activeDays = Array.from(daySet).sort().slice(-60);
       student.completedTables = completedTables;
       student.tableCorrectCounts = tableCorrectCounts;
       student.missionCompletions = mergedMissions;
@@ -812,7 +1197,14 @@ async function createApp() {
       res.json({
         ok: true,
         updatedAt: now,
+        avatarId: student.avatarId || 'owl',
         missionCompletions: student.missionCompletions,
+        mistakeCounts: student.mistakeCounts || {},
+        mistakeHistory: student.mistakeHistory || {},
+        taskMistakeCounts: student.taskMistakeCounts || {},
+        recentMistakes: student.recentMistakes || [],
+        assignmentProgress: student.assignmentProgress || null,
+        activeDays: student.activeDays || [],
         earnedStars: student.earnedStars,
         teacherStars: student.teacherStars,
         parentStars: student.parentStars,
@@ -881,7 +1273,7 @@ async function createApp() {
       const token = createParentToken(student.id);
       res.json({
         token,
-        report: toParentReport(student),
+        report: toParentReport(student, store),
       });
     } catch {
       res.status(500).json({ error: 'Нэвтрэх үед алдаа гарлаа.' });
@@ -945,7 +1337,7 @@ async function createApp() {
       student.updatedAt = new Date().toISOString();
       await writeStore(store);
 
-      res.json({ ok: true, report: toParentReport(student) });
+      res.json({ ok: true, report: toParentReport(student, store) });
     } catch {
       res.status(500).json({ error: 'Мэдээлэл хадгалахад алдаа гарлаа.' });
     }
@@ -1028,7 +1420,7 @@ async function createApp() {
       student.updatedAt = now;
 
       await writeStore(store);
-      res.json({ report: toParentReport(student) });
+      res.json({ report: toParentReport(student, store) });
     } catch {
       res.status(500).json({ error: 'Од өгөх үед алдаа гарлаа.' });
     }
@@ -1060,7 +1452,7 @@ async function createApp() {
         return;
       }
 
-      res.json({ report: toParentReport(student) });
+      res.json({ report: toParentReport(student, store) });
     } catch {
       res.status(500).json({ error: 'Тайлан уншихад алдаа гарлаа.' });
     }
@@ -1180,9 +1572,60 @@ async function createApp() {
             (a, b) =>
               new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
           );
-        res.json({ students });
+        res.json({
+          students,
+          dailyAssignment: store.dailyAssignment,
+          classStarGoal: store.classStarGoal || 500,
+        });
       } catch {
         res.status(500).json({ error: 'Сурагчдын мэдээллийг уншихад алдаа гарлаа.' });
+      }
+    }
+  );
+
+  // Protected: Teacher sets daily homework assignment tables & class star goal
+  app.post(
+    '/api/teacher/assignment',
+    requireTeacherAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const store = await readStore();
+        const tables = sanitizeCompletedTables(req.body?.tables);
+        const title =
+          typeof req.body?.title === 'string'
+            ? req.body.title.replace(/\s+/g, ' ').trim().slice(0, 80)
+            : '';
+        if (tables.length > 0) {
+          store.dailyAssignment = {
+            tables,
+            title:
+              title ||
+              `${tables.map((n) => `${n}`).join(', ')}-ийн хүрд давтах даалгавар`,
+            updatedAt: new Date().toISOString(),
+          };
+        } else {
+          store.dailyAssignment = null;
+        }
+
+        if (
+          typeof req.body?.classStarGoal === 'number' &&
+          Number.isFinite(req.body.classStarGoal) &&
+          req.body.classStarGoal >= 50
+        ) {
+          store.classStarGoal = Math.min(
+            Math.floor(req.body.classStarGoal),
+            50000
+          );
+        }
+
+        await writeStore(store);
+        res.json({
+          ok: true,
+          dailyAssignment: store.dailyAssignment,
+          classStarGoal: store.classStarGoal,
+        });
+      } catch {
+        res.status(500).json({ error: 'Даалгавар хадгалахад алдаа гарлаа.' });
       }
     }
   );
@@ -1251,9 +1694,16 @@ async function createApp() {
             parentLogin: null,
             parentPasswordHash: null,
             tokenHash: hashToken(initialToken),
+            avatarId: 'owl',
             completedTables: [],
             tableCorrectCounts: {},
             missionCompletions: {},
+            mistakeCounts: {},
+            mistakeHistory: {},
+            taskMistakeCounts: {},
+            recentMistakes: [],
+            assignmentProgress: null,
+            activeDays: [],
             quizHighScore: 0,
             quizBestStreak: 0,
             quizBestStars: 0,

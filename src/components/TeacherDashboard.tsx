@@ -17,8 +17,19 @@ import {
   Star,
   Phone,
   BarChart3,
+  Printer,
+  Flame,
+  Target,
+  AlertTriangle,
+  Clock,
 } from 'lucide-react';
-import { ALL_TABLES, STAR_MISSIONS } from '../data/tables';
+import { ALL_TABLES, STAR_MISSIONS, getAvatarById } from '../data/tables';
+import {
+  DailyAssignment,
+  MistakeLogItem,
+  AssignmentProgress,
+  calculateDailyStreak,
+} from '../utils/storage';
 import { sound } from '../utils/sound';
 
 interface ActivityItem {
@@ -44,9 +55,16 @@ export interface StudentSummary {
   hasStudentPassword: boolean;
   parentLogin: string | null;
   hasParentPassword: boolean;
+  avatarId?: string;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
   missionCompletions?: Record<string, number>;
+  mistakeCounts?: Record<string, number>;
+  mistakeHistory?: Record<string, number>;
+  taskMistakeCounts?: Record<string, number>;
+  recentMistakes?: MistakeLogItem[];
+  assignmentProgress?: AssignmentProgress | null;
+  activeDays?: string[];
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -61,6 +79,21 @@ export interface StudentSummary {
   recentActivities: ActivityItem[];
   updatedAt: string;
   createdAt: string;
+}
+
+function getTaskLabel(taskKey: string): string {
+  if (taskKey === 'assigned') return '📌 Өдрийн даалгавар';
+  if (taskKey === 'quiz') return '⚡ Хурдны тэмцээн';
+  if (taskKey.startsWith('mission:')) {
+    const missionId = taskKey.slice('mission:'.length);
+    const mission = STAR_MISSIONS.find((m) => m.id === missionId);
+    if (mission) return `${mission.emoji} ${mission.title}`;
+  }
+  if (taskKey.startsWith('table:')) {
+    const num = Number(taskKey.slice('table:'.length));
+    if (num >= 1 && num <= 10) return `${num}-ийн хүрдний дасгал`;
+  }
+  return taskKey;
 }
 
 interface TeacherDashboardProps {
@@ -155,15 +188,44 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   // Teacher workspace tabs & progress evaluation filters
   const [activeTab, setActiveTab] = useState<'progress' | 'manage'>('progress');
   const [progressFilter, setProgressFilter] = useState<
-    'all' | 'master' | 'practicing' | 'not_started'
+    | 'all'
+    | 'assign_done'
+    | 'assign_pending'
+    | 'mistakes'
+    | 'master'
+    | 'practicing'
+    | 'not_started'
   >('all');
   const [progressSort, setProgressSort] = useState<
-    'tables' | 'score' | 'stars' | 'name' | 'recent'
+    'tables' | 'score' | 'stars' | 'mistakes' | 'name' | 'recent'
   >('tables');
   const [selectedTableFilter, setSelectedTableFilter] = useState<number | null>(
     null
   );
+  const [selectedMistakeFact, setSelectedMistakeFact] = useState<string | null>(
+    null
+  );
+  const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
+  const [selectedAssignmentOverviewId, setSelectedAssignmentOverviewId] =
+    useState<string | null>(null);
+  const [showFullMatrix, setShowFullMatrix] = useState<boolean>(true);
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
+
+  // Daily homework assignment & class star goal state
+  const [showAssignmentBox, setShowAssignmentBox] = useState<boolean>(false);
+  const [assignTables, setAssignTables] = useState<number[]>([]);
+  const [assignTitle, setAssignTitle] = useState<string>('');
+  const [classStarGoalInput, setClassStarGoalInput] = useState<number>(500);
+  const [currentAssignment, setCurrentAssignment] =
+    useState<DailyAssignment | null>(null);
+  const [assignSaving, setAssignSaving] = useState<boolean>(false);
+  const [assignFeedback, setAssignFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Printable login cards modal state
+  const [showPrintCards, setShowPrintCards] = useState<boolean>(false);
 
   const shareUrl =
     typeof window !== 'undefined' ? window.location.origin : '';
@@ -199,8 +261,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         setFetchError('Сурагчдын мэдээллийг татахад алдаа гарлаа.');
         return;
       }
-      const data = (await res.json()) as { students: StudentSummary[] };
+      const data = (await res.json()) as {
+        students: StudentSummary[];
+        dailyAssignment?: DailyAssignment | null;
+        classStarGoal?: number;
+      };
       setStudents(Array.isArray(data.students) ? data.students : []);
+      if (data.dailyAssignment !== undefined) {
+        setCurrentAssignment(data.dailyAssignment);
+        setAssignTables(data.dailyAssignment?.tables || []);
+        setAssignTitle(data.dailyAssignment?.title || '');
+      }
+      if (typeof data.classStarGoal === 'number') {
+        setClassStarGoalInput(data.classStarGoal);
+      }
     } catch {
       setFetchError('Сервертэй холбогдож чадсангүй.');
     } finally {
@@ -674,6 +748,79 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     }
   };
 
+  const handleSaveAssignment = async (
+    e: React.FormEvent,
+    overrideClear?: boolean
+  ) => {
+    e.preventDefault();
+    if (!teacherToken) return;
+    setAssignSaving(true);
+    setAssignFeedback(null);
+    const tablesToSend = overrideClear ? [] : assignTables;
+    const titleToSend = overrideClear ? '' : assignTitle.trim();
+
+    try {
+      const res = await fetch('/api/teacher/assignment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${teacherToken}`,
+        },
+        body: JSON.stringify({
+          tables: tablesToSend,
+          title: titleToSend,
+          classStarGoal: classStarGoalInput,
+        }),
+      });
+      const data = (await res.json()) as {
+        dailyAssignment?: DailyAssignment | null;
+        classStarGoal?: number;
+        error?: string;
+      };
+      if (res.status === 401) {
+        onSetTeacherToken(null);
+        setAuthError('Нэвтрэх хугацаа дууссан тул нууц кодоороо дахин нэвтэрнэ үү.');
+        return;
+      }
+      if (!res.ok) {
+        setAssignFeedback({
+          type: 'error',
+          text: data.error || 'Даалгавар хадгалахад алдаа гарлаа.',
+        });
+        return;
+      }
+      sound.playCelebrate();
+      setCurrentAssignment(data.dailyAssignment ?? null);
+      if (overrideClear) {
+        setAssignTables([]);
+        setAssignTitle('');
+      } else if (data.dailyAssignment?.title) {
+        setAssignTitle(data.dailyAssignment.title);
+      }
+      if (typeof data.classStarGoal === 'number') {
+        setClassStarGoalInput(data.classStarGoal);
+      }
+      setAssignFeedback({
+        type: 'success',
+        text: overrideClear
+          ? 'Өдрийн даалгавар цэвэрлэгдлээ.'
+          : tablesToSend.length > 0
+          ? 'Өдрийн даалгавар ба ангийн зорилго бүх сурагчдад харагдахаар хадгалагдлаа!'
+          : 'Ангийн одны зорилго шинэчлэгдлээ!',
+      });
+      if (onRosterUpdated) {
+        onRosterUpdated();
+      }
+    } catch {
+      setAssignFeedback({
+        type: 'error',
+        text: 'Сервертэй холбогдоход алдаа гарлаа.',
+      });
+    } finally {
+      setAssignSaving(false);
+    }
+  };
+
   const filteredStudents = students.filter((s) =>
     s.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
@@ -716,6 +863,89 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     };
   };
 
+  const getStudentMistakesMap = (s: StudentSummary): Record<string, number> => {
+    const merged: Record<string, number> = {};
+    for (const [k, v] of Object.entries(s.mistakeHistory || {})) {
+      if (v > 0) merged[k] = v;
+    }
+    for (const [k, v] of Object.entries(s.mistakeCounts || {})) {
+      if (v > 0) merged[k] = Math.max(merged[k] || 0, v);
+    }
+    return merged;
+  };
+
+  const getStudentTaskMistakesMap = (
+    s: StudentSummary
+  ): Record<string, number> => {
+    const merged: Record<string, number> = {};
+    for (const [k, v] of Object.entries(s.taskMistakeCounts || {})) {
+      if (v > 0) merged[k] = v;
+    }
+    const recentByTask: Record<string, number> = {};
+    for (const m of s.recentMistakes || []) {
+      const key = m.taskKey || (m.mode === 'quiz' ? 'quiz' : undefined);
+      if (key) {
+        recentByTask[key] = (recentByTask[key] || 0) + 1;
+      }
+    }
+    for (const [k, v] of Object.entries(recentByTask)) {
+      if (v > 0) merged[k] = Math.max(merged[k] || 0, v);
+    }
+    return merged;
+  };
+
+  const getTotalStudentMistakes = (s: StudentSummary): number =>
+    Object.values(getStudentMistakesMap(s)).reduce((sum, c) => sum + c, 0);
+
+  const getTableMistakesBreakdown = (
+    s: StudentSummary
+  ): Array<{ table: number; errors: number }> => {
+    const byTable: Record<number, number> = {};
+    for (const [key, count] of Object.entries(getStudentMistakesMap(s))) {
+      const a = Number(key.split('x')[0]);
+      if (a >= 1 && a <= 10 && count > 0) {
+        byTable[a] = (byTable[a] || 0) + count;
+      }
+    }
+    return Object.entries(byTable)
+      .map(([t, errors]) => ({ table: Number(t), errors }))
+      .sort((a, b) => b.errors - a.errors);
+  };
+
+  const getDailyAssignmentInfo = (s: StudentSummary) => {
+    if (!currentAssignment || currentAssignment.tables.length === 0) {
+      return null;
+    }
+    const goal = Math.max(5, currentAssignment.tables.length * 5);
+    const matched =
+      s.assignmentProgress?.assignmentUpdatedAt === currentAssignment.updatedAt;
+    const correct = matched ? s.assignmentProgress!.correctCount : 0;
+    const wrong = matched ? s.assignmentProgress!.wrongCount : 0;
+    const tablesSolved = matched ? s.assignmentProgress!.tablesSolved : {};
+    const status: 'done' | 'in_progress' | 'not_started' =
+      correct >= goal
+        ? 'done'
+        : correct > 0 || wrong > 0
+        ? 'in_progress'
+        : 'not_started';
+    return { goal, correct, wrong, tablesSolved, status };
+  };
+
+  const didStudentCompletePrimaryHomework = (s: StudentSummary): boolean => {
+    const info = getDailyAssignmentInfo(s);
+    if (info) {
+      return info.status === 'done';
+    }
+    return STAR_MISSIONS.some(
+      (m) => (s.missionCompletions?.[m.id] || 0) > 0
+    );
+  };
+
+  const didStudentDoQuiz = (s: StudentSummary): boolean =>
+    s.gamesPlayed > 0 ||
+    s.quizHighScore > 0 ||
+    (getStudentTaskMistakesMap(s).quiz || 0) > 0;
+
   const totalClassCorrect = students.reduce(
     (sum, s) => sum + s.totalCorrectAnswers,
     0
@@ -732,6 +962,141 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     (s) => isStudentStarted(s) && s.completedTables.length < 8 && s.quizHighScore < 15
   ).length;
   const notStartedCount = students.filter((s) => !isStudentStarted(s)).length;
+  const studentsWithMistakesCount = students.filter(
+    (s) => getTotalStudentMistakes(s) > 0
+  ).length;
+
+  const hasDailyAssignment = Boolean(
+    currentAssignment && currentAssignment.tables.length > 0
+  );
+  const homeworkDoneCount = students.filter(
+    didStudentCompletePrimaryHomework
+  ).length;
+  const homeworkPendingCount = Math.max(0, students.length - homeworkDoneCount);
+
+  // Aggregate class-wide tricky facts, tricky tables, and per-task errors
+  const classFactTotals: Record<
+    string,
+    { errors: number; studentCount: number }
+  > = {};
+  const classTableTotals: Record<number, number> = {};
+  const classTaskMistakesMap: Record<
+    string,
+    { errors: number; studentCount: number }
+  > = {};
+  for (const s of students) {
+    const map = getStudentMistakesMap(s);
+    for (const [fact, count] of Object.entries(map)) {
+      if (count <= 0) continue;
+      if (!classFactTotals[fact]) {
+        classFactTotals[fact] = { errors: 0, studentCount: 0 };
+      }
+      classFactTotals[fact].errors += count;
+      classFactTotals[fact].studentCount += 1;
+      const tbl = Number(fact.split('x')[0]);
+      if (tbl >= 1 && tbl <= 10) {
+        classTableTotals[tbl] = (classTableTotals[tbl] || 0) + count;
+      }
+    }
+    const tMap = getStudentTaskMistakesMap(s);
+    for (const [taskKey, count] of Object.entries(tMap)) {
+      if (count <= 0) continue;
+      if (!classTaskMistakesMap[taskKey]) {
+        classTaskMistakesMap[taskKey] = { errors: 0, studentCount: 0 };
+      }
+      classTaskMistakesMap[taskKey].errors += count;
+      classTaskMistakesMap[taskKey].studentCount += 1;
+    }
+  }
+  const topClassMistakeFacts = Object.entries(classFactTotals)
+    .map(([fact, stats]) => ({ fact, ...stats }))
+    .sort((a, b) =>
+      b.errors !== a.errors
+        ? b.errors - a.errors
+        : b.studentCount - a.studentCount
+    )
+    .slice(0, 8);
+  const topClassMistakeTables = Object.entries(classTableTotals)
+    .map(([tbl, errors]) => ({ table: Number(tbl), errors }))
+    .sort((a, b) => b.errors - a.errors)
+    .slice(0, 5);
+  const topClassTaskMistakes = Object.entries(classTaskMistakesMap)
+    .map(([taskKey, stats]) => ({
+      taskKey,
+      label: getTaskLabel(taskKey),
+      ...stats,
+    }))
+    .sort((a, b) =>
+      b.errors !== a.errors
+        ? b.errors - a.errors
+        : b.studentCount - a.studentCount
+    );
+
+  // Unified class-wide assignments overview (Daily Assignment + 4 Star Missions + Speed Quiz)
+  const assignmentCards = [
+    {
+      id: 'assigned',
+      taskKey: 'assigned',
+      emoji: '📌',
+      title:
+        hasDailyAssignment && currentAssignment
+          ? currentAssignment.title || 'Өдрийн даалгавар'
+          : 'Багшийн өдрийн даалгавар',
+      subtitle:
+        hasDailyAssignment && currentAssignment
+          ? `${currentAssignment.tables.join(', ')}-ийн хүрд · зорилго ${Math.max(
+              5,
+              currentAssignment.tables.length * 5
+            )} зөв`
+          : 'Тохируулаагүй — дээрх товчоор даалгавар өгч болно',
+      configured: hasDailyAssignment,
+      doneStudents: hasDailyAssignment
+        ? students.filter((s) => getDailyAssignmentInfo(s)?.status === 'done')
+        : [],
+      inProgressStudents: hasDailyAssignment
+        ? students.filter(
+            (s) => getDailyAssignmentInfo(s)?.status === 'in_progress'
+          )
+        : [],
+      notDoneStudents: hasDailyAssignment
+        ? students.filter(
+            (s) => getDailyAssignmentInfo(s)?.status === 'not_started'
+          )
+        : students,
+      mistakesCount: classTaskMistakesMap.assigned?.errors || 0,
+    },
+    ...STAR_MISSIONS.map((m) => ({
+      id: m.id,
+      taskKey: `mission:${m.id}`,
+      emoji: m.emoji,
+      title: m.title,
+      subtitle: `${m.desc} (+${m.rewardStars} ⭐)`,
+      configured: true,
+      doneStudents: students.filter(
+        (s) => (s.missionCompletions?.[m.id] || 0) > 0
+      ),
+      inProgressStudents: [] as StudentSummary[],
+      notDoneStudents: students.filter(
+        (s) => (s.missionCompletions?.[m.id] || 0) === 0
+      ),
+      mistakesCount: classTaskMistakesMap[`mission:${m.id}`]?.errors || 0,
+    })),
+    {
+      id: 'quiz',
+      taskKey: 'quiz',
+      emoji: '⚡',
+      title: 'Хурдны тэмцээн',
+      subtitle: '60 секундийн хугацаатай шалгалт (+⭐)',
+      configured: true,
+      doneStudents: students.filter(didStudentDoQuiz),
+      inProgressStudents: [] as StudentSummary[],
+      notDoneStudents: students.filter((s) => !didStudentDoQuiz(s)),
+      mistakesCount: classTaskMistakesMap.quiz?.errors || 0,
+    },
+  ];
+  const selectedAssignmentOverview =
+    assignmentCards.find((c) => c.id === selectedAssignmentOverviewId) || null;
+
   const avgCompletedTables =
     students.length > 0
       ? (
@@ -751,7 +1116,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     ).length;
     const pct =
       students.length > 0 ? Math.round((mastered / students.length) * 100) : 0;
-    return { num, mastered, practicing, pct };
+    const errors = classTableTotals[num] || 0;
+    return { num, mastered, practicing, pct, errors };
   });
 
   const evaluatedStudents = students
@@ -762,6 +1128,23 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       ) {
         return false;
       }
+      if (selectedMistakeFact) {
+        const mMap = getStudentMistakesMap(s);
+        if (!mMap[selectedMistakeFact]) return false;
+      }
+      if (selectedTaskKey) {
+        const tMap = getStudentTaskMistakesMap(s);
+        if (!tMap[selectedTaskKey]) return false;
+      }
+      if (progressFilter === 'mistakes') {
+        return getTotalStudentMistakes(s) > 0;
+      }
+      if (progressFilter === 'assign_done') {
+        return didStudentCompletePrimaryHomework(s);
+      }
+      if (progressFilter === 'assign_pending') {
+        return !didStudentCompletePrimaryHomework(s);
+      }
       const status = getEvaluationStatus(s);
       if (progressFilter !== 'all' && status.key !== progressFilter) {
         return false;
@@ -769,6 +1152,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       return true;
     })
     .sort((a, b) => {
+      if (selectedTaskKey) {
+        const aErr = getStudentTaskMistakesMap(a)[selectedTaskKey] || 0;
+        const bErr = getStudentTaskMistakesMap(b)[selectedTaskKey] || 0;
+        if (bErr !== aErr) return bErr - aErr;
+      }
+      if (selectedMistakeFact) {
+        const aErr = getStudentMistakesMap(a)[selectedMistakeFact] || 0;
+        const bErr = getStudentMistakesMap(b)[selectedMistakeFact] || 0;
+        if (bErr !== aErr) return bErr - aErr;
+      }
       if (selectedTableFilter !== null) {
         const aDone = a.completedTables.includes(selectedTableFilter) ? 1 : 0;
         const bDone = b.completedTables.includes(selectedTableFilter) ? 1 : 0;
@@ -776,6 +1169,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         const aCount = a.tableCorrectCounts[String(selectedTableFilter)] || 0;
         const bCount = b.tableCorrectCounts[String(selectedTableFilter)] || 0;
         if (bCount !== aCount) return bCount - aCount;
+      }
+      if (progressSort === 'mistakes') {
+        const aErr = getTotalStudentMistakes(a);
+        const bErr = getTotalStudentMistakes(b);
+        if (bErr !== aErr) return bErr - aErr;
+        return a.completedTables.length - b.completedTables.length;
       }
       if (progressSort === 'tables') {
         if (b.completedTables.length !== a.completedTables.length) {
@@ -808,7 +1207,24 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         (sum, m) => sum + (s.missionCompletions?.[m.id] || 0),
         0
       );
-      return `${idx + 1}. ${s.name} — ${status} | Хүрд: ${s.completedTables.length}/10 | Даалгавар: ${mTotal} удаа | Зөв: ${s.totalCorrectAnswers} | Дээд оноо: ${s.quizHighScore} | Од: ${s.totalStarsEarned} ⭐`;
+      const assignInfo = getDailyAssignmentInfo(s);
+      const assignText = assignInfo
+        ? ` | Өдрийн даалгавар: ${assignInfo.correct}/${assignInfo.goal} (${
+            assignInfo.status === 'done'
+              ? 'Гүйцэтгэсэн'
+              : assignInfo.status === 'in_progress'
+              ? 'Хийж буй'
+              : 'Эхлээгүй'
+          })`
+        : '';
+      const topErrs = Object.entries(getStudentMistakesMap(s))
+        .filter(([, c]) => c > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([k, c]) => `${k.replace('x', '×')}(${c})`)
+        .join(', ');
+      const errText = topErrs ? ` | Алдаа: ${topErrs}` : '';
+      return `${idx + 1}. ${s.name} — ${status} | Хүрд: ${s.completedTables.length}/10 | Сорил: ${mTotal} удаа${assignText}${errText} | Од: ${s.totalStarsEarned} ⭐`;
     });
     const text = `📊 2а ангийн Хүрдний ахиц дүгнэлт\nНийт сурагч: ${students.length} (Идэвхтэй: ${activeStudentsCount}, 8+ хүрд: ${fullMastersCount}, Дундаж хүрд: ${avgCompletedTables}/10)\n\n${lines.join('\n')}`;
     try {
@@ -1083,6 +1499,561 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       </div>
                     </div>
 
+                    {/* ALL ASSIGNMENTS OVERVIEW (Daily Homework + 4 Star Missions + Quiz) */}
+                    <section className="bg-indigo-50/65 border border-indigo-200 rounded-2xl p-4 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 inline-flex items-center gap-1.5">
+                            <Target className="w-4 h-4 text-indigo-600 shrink-0" />
+                            <span>📚 Бүх даалгавар ба сурагчдын биелэлт</span>
+                          </h3>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            Аль нэг даалгавар дээр дарж ямар сурагч хийсэн, ямар сурагч хийгээгүй байгааг дэлгэрэнгүй харна уу · Ангийн зорилго: {classStarGoalInput} ⭐
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sound.playPop();
+                            setAssignFeedback(null);
+                            setShowAssignmentBox((prev) => !prev);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-indigo-500 text-white hover:bg-indigo-600 font-display font-extrabold text-xs cursor-pointer whitespace-nowrap"
+                        >
+                          {showAssignmentBox
+                            ? 'Тохиргоо хураах'
+                            : hasDailyAssignment
+                            ? 'Өдрийн даалгавар засах'
+                            : 'Өдрийн даалгавар өгөх'}
+                        </button>
+                      </div>
+
+                      {showAssignmentBox && (
+                        <form
+                          onSubmit={(e) => handleSaveAssignment(e, false)}
+                          className="bg-white border border-indigo-200 rounded-2xl p-3.5 space-y-3 animate-pop"
+                        >
+                          <div>
+                            <div className="text-xs font-bold text-slate-700 mb-1.5">
+                              Давтах хүрдүүдээ сонгох (1–10):
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {ALL_TABLES.map((num) => {
+                                const picked = assignTables.includes(num);
+                                return (
+                                  <button
+                                    key={num}
+                                    type="button"
+                                    onClick={() => {
+                                      sound.playPop();
+                                      setAssignTables((prev) =>
+                                        picked
+                                          ? prev.filter((n) => n !== num)
+                                          : [...prev, num].sort((a, b) => a - b)
+                                      );
+                                    }}
+                                    className={`min-w-[38px] h-9 px-2.5 rounded-xl font-display font-black text-sm tabular-nums cursor-pointer transition-colors ${
+                                      picked
+                                        ? 'bg-indigo-500 text-white'
+                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                    }`}
+                                  >
+                                    {num}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={assignTitle}
+                              onChange={(e) => setAssignTitle(e.target.value)}
+                              placeholder="Даалгаврын гарчиг (ж.нь: Өнөөдөр 6, 7-ийн хүрд давтах)"
+                              className="sm:col-span-8 min-h-[40px] px-3 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold text-slate-900 focus:border-indigo-400 focus:outline-none"
+                            />
+                            <div className="sm:col-span-4 flex items-center gap-2">
+                              <label
+                                htmlFor="class-star-goal-input"
+                                className="text-xs font-bold text-slate-600 whitespace-nowrap"
+                              >
+                                Зорилго ⭐:
+                              </label>
+                              <input
+                                id="class-star-goal-input"
+                                type="number"
+                                min={50}
+                                max={50000}
+                                step={50}
+                                value={classStarGoalInput}
+                                onChange={(e) =>
+                                  setClassStarGoalInput(
+                                    Number(e.target.value) || 500
+                                  )
+                                }
+                                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 tabular-nums focus:border-indigo-400 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          {assignFeedback && (
+                            <p
+                              className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
+                                assignFeedback.type === 'success'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}
+                            >
+                              {assignFeedback.text}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {currentAssignment && (
+                              <button
+                                type="button"
+                                disabled={assignSaving}
+                                onClick={(e) => handleSaveAssignment(e, true)}
+                                className="px-3.5 min-h-[38px] rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                              >
+                                Даалгавар цуцлах
+                              </button>
+                            )}
+                            <button
+                              type="submit"
+                              disabled={assignSaving}
+                              className="px-4 min-h-[38px] rounded-xl bg-indigo-500 text-white hover:bg-indigo-600 font-display font-extrabold text-xs cursor-pointer"
+                            >
+                              {assignSaving ? 'Хадгалж байна...' : 'Хадгалах'}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {/* All Assignments Cards Grid */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {assignmentCards.map((card) => {
+                          const isSelected =
+                            selectedAssignmentOverviewId === card.id;
+                          const doneCount = card.doneStudents.length;
+                          const inProgCount = card.inProgressStudents.length;
+                          const notDoneCount = card.notDoneStudents.length;
+                          const donePct =
+                            students.length > 0
+                              ? Math.round((doneCount / students.length) * 100)
+                              : 0;
+                          return (
+                            <button
+                              key={card.id}
+                              type="button"
+                              onClick={() => {
+                                sound.playPop();
+                                setSelectedAssignmentOverviewId(
+                                  isSelected ? null : card.id
+                                );
+                              }}
+                              className={`text-left rounded-2xl border p-3.5 transition-colors cursor-pointer space-y-2 ${
+                                isSelected
+                                  ? 'bg-white border-indigo-500 ring-2 ring-indigo-300 shadow-xs'
+                                  : card.configured
+                                  ? 'bg-white border-indigo-200 hover:border-indigo-400'
+                                  : 'bg-white/75 border-dashed border-slate-300 hover:border-indigo-300'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-display font-extrabold text-sm text-slate-900 flex items-center gap-1.5">
+                                    <span aria-hidden="true">{card.emoji}</span>
+                                    <span className="truncate">{card.title}</span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                                    {card.subtitle}
+                                  </div>
+                                </div>
+                                <span className="text-xs font-display font-black text-indigo-700 tabular-nums shrink-0">
+                                  {doneCount}/{students.length}
+                                </span>
+                              </div>
+
+                              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-500 origin-left transition-transform duration-300"
+                                  style={{ transform: `scaleX(${donePct / 100})` }}
+                                />
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-bold tabular-nums">
+                                <span className="text-emerald-700">
+                                  ✅ Хийсэн: {doneCount}
+                                </span>
+                                {inProgCount > 0 && (
+                                  <span className="text-amber-700">
+                                    ⏳ Хийж буй: {inProgCount}
+                                  </span>
+                                )}
+                                <span
+                                  className={
+                                    notDoneCount > 0
+                                      ? 'text-rose-700'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  ❌ Хийгээгүй: {notDoneCount}
+                                </span>
+                                {card.mistakesCount > 0 && (
+                                  <span className="text-rose-600">
+                                    🎯 {card.mistakesCount} алдаа
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Selected Assignment Who-Completed / Who-Did-Not Drawer */}
+                      {selectedAssignmentOverview && (
+                        <div className="bg-white border border-indigo-200 rounded-2xl p-4 space-y-3 animate-pop">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-display font-extrabold text-sm text-slate-900">
+                              {selectedAssignmentOverview.emoji}{' '}
+                              {selectedAssignmentOverview.title} — сурагчдын
+                              жагсаалт
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {selectedAssignmentOverview.mistakesCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    sound.playPop();
+                                    setSelectedTaskKey(
+                                      selectedTaskKey ===
+                                        selectedAssignmentOverview.taskKey
+                                        ? null
+                                        : selectedAssignmentOverview.taskKey
+                                    );
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                                    selectedTaskKey ===
+                                    selectedAssignmentOverview.taskKey
+                                      ? 'bg-rose-600 text-white border-rose-700'
+                                      : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                                  }`}
+                                >
+                                  🎯 Алдсан сурагчдыг шүүх (
+                                  {selectedAssignmentOverview.mistakesCount})
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedAssignmentOverviewId(null)
+                                }
+                                className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                              >
+                                Хаах ×
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-2">
+                              <div className="text-xs font-extrabold text-emerald-900">
+                                ✅ Хийсэн сурагчид (
+                                {selectedAssignmentOverview.doneStudents.length})
+                              </div>
+                              {selectedAssignmentOverview.doneStudents
+                                .length === 0 ? (
+                                <p className="text-xs text-slate-500">
+                                  Одоогоор хийсэн сурагч алга байна.
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selectedAssignmentOverview.doneStudents.map(
+                                    (s) => {
+                                      const extra =
+                                        selectedAssignmentOverview.id ===
+                                        'assigned'
+                                          ? `${
+                                              getDailyAssignmentInfo(s)
+                                                ?.correct || 0
+                                            }/${
+                                              getDailyAssignmentInfo(s)?.goal ||
+                                              0
+                                            }`
+                                          : selectedAssignmentOverview.id ===
+                                            'quiz'
+                                          ? `${s.quizHighScore} оноо`
+                                          : `×${
+                                              s.missionCompletions?.[
+                                                selectedAssignmentOverview.id
+                                              ] || 1
+                                            }`;
+                                      return (
+                                        <button
+                                          key={s.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedStudentId(s.id)
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-emerald-200 text-xs font-bold text-emerald-950 hover:border-emerald-400 cursor-pointer tabular-nums"
+                                        >
+                                          <span>{s.name}</span>
+                                          <span className="text-emerald-700 font-black">
+                                            ({extra})
+                                          </span>
+                                        </button>
+                                      );
+                                    }
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="bg-rose-50/60 border border-rose-200 rounded-xl p-3 space-y-2">
+                              <div className="text-xs font-extrabold text-rose-950">
+                                ❌ Хийгээгүй
+                                {selectedAssignmentOverview.inProgressStudents
+                                  .length > 0
+                                  ? ' ба хийж буй'
+                                  : ''}{' '}
+                                сурагчид (
+                                {selectedAssignmentOverview.notDoneStudents
+                                  .length +
+                                  selectedAssignmentOverview.inProgressStudents
+                                    .length}
+                                )
+                              </div>
+                              {selectedAssignmentOverview.notDoneStudents
+                                .length === 0 &&
+                              selectedAssignmentOverview.inProgressStudents
+                                .length === 0 ? (
+                                <p className="text-xs text-emerald-700 font-bold">
+                                  🎉 Ангийн бүх сурагч хийсэн байна!
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selectedAssignmentOverview.inProgressStudents.map(
+                                    (s) => (
+                                      <button
+                                        key={s.id}
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedStudentId(s.id)
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-xs font-bold text-amber-950 hover:border-amber-500 cursor-pointer tabular-nums"
+                                      >
+                                        <span>⏳ {s.name}</span>
+                                        <span className="text-amber-700">
+                                          ({getDailyAssignmentInfo(s)?.correct}/
+                                          {getDailyAssignmentInfo(s)?.goal})
+                                        </span>
+                                      </button>
+                                    )
+                                  )}
+                                  {selectedAssignmentOverview.notDoneStudents.map(
+                                    (s) => (
+                                      <button
+                                        key={s.id}
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedStudentId(s.id)
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-rose-200 text-xs font-bold text-rose-900 hover:border-rose-400 cursor-pointer"
+                                      >
+                                        <span>{s.name}</span>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Unified Class Progress & Homework Matrix */}
+                    <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900">
+                            📊 Ангийн сурагч бүрийн даалгавар ба алдааны хүснэгт
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Хүүхэд бүр аль даалгаврыг хийсэн/хийгээгүй, ямар хүрд ба даалгавар дээр алдаж байгааг нэг дор харна уу.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sound.playPop();
+                            setShowFullMatrix((prev) => !prev);
+                          }}
+                          className="text-xs font-bold text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
+                        >
+                          {showFullMatrix ? 'Хүснэгт хураах' : 'Хүснэгт нээх'}
+                        </button>
+                      </div>
+
+                      {showFullMatrix && (
+                        <div className="overflow-x-auto -mx-1 px-1">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-200 text-slate-500 font-bold">
+                                <th className="py-2 pr-2">#</th>
+                                <th className="py-2 pr-3 min-w-[130px]">Сурагч</th>
+                                {hasDailyAssignment && (
+                                  <th className="py-2 px-2 text-center whitespace-nowrap">
+                                    📌 Өдрийн даалгавар
+                                  </th>
+                                )}
+                                {STAR_MISSIONS.map((m) => (
+                                  <th
+                                    key={m.id}
+                                    className="py-2 px-1.5 text-center whitespace-nowrap"
+                                    title={m.title}
+                                  >
+                                    {m.emoji} {m.title.split(' ')[0]}
+                                  </th>
+                                ))}
+                                <th className="py-2 px-2 text-center whitespace-nowrap">
+                                  ⚡ Тэмцээн
+                                </th>
+                                <th className="py-2 px-2 text-center whitespace-nowrap">
+                                  Хүрд
+                                </th>
+                                <th className="py-2 pl-2 min-w-[180px]">
+                                  🎯 Алдаж буй даалгавар / бодлого
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {students.map((s, idx) => {
+                                const assignInfo = getDailyAssignmentInfo(s);
+                                const quizDone = didStudentDoQuiz(s);
+                                const tMistakes = Object.entries(
+                                  getStudentTaskMistakesMap(s)
+                                )
+                                  .filter(([, c]) => c > 0)
+                                  .sort((a, b) => b[1] - a[1]);
+                                const fMistakes = Object.entries(
+                                  getStudentMistakesMap(s)
+                                )
+                                  .filter(([, c]) => c > 0)
+                                  .sort((a, b) => b[1] - a[1]);
+                                return (
+                                  <tr
+                                    key={s.id}
+                                    className="hover:bg-slate-50/80 transition-colors"
+                                  >
+                                    <td className="py-2 pr-2 text-slate-400 font-bold tabular-nums">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="py-2 pr-3 font-bold text-slate-900 whitespace-nowrap">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedStudentId(s.id)
+                                        }
+                                        className="inline-flex items-center gap-1.5 hover:text-sky-700 cursor-pointer text-left"
+                                      >
+                                        <span aria-hidden="true">
+                                          {getAvatarById(s.avatarId).emoji}
+                                        </span>
+                                        <span>{s.name}</span>
+                                      </button>
+                                    </td>
+                                    {hasDailyAssignment && (
+                                      <td className="py-2 px-2 text-center tabular-nums whitespace-nowrap">
+                                        {assignInfo?.status === 'done' ? (
+                                          <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-extrabold">
+                                            ✅ {assignInfo.correct}/{assignInfo.goal}
+                                          </span>
+                                        ) : assignInfo?.status === 'in_progress' ? (
+                                          <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-extrabold">
+                                            ⏳ {assignInfo.correct}/{assignInfo.goal}
+                                          </span>
+                                        ) : (
+                                          <span className="text-rose-500 font-bold">
+                                            ❌ Хийгээгүй
+                                          </span>
+                                        )}
+                                      </td>
+                                    )}
+                                    {STAR_MISSIONS.map((m) => {
+                                      const count =
+                                        s.missionCompletions?.[m.id] || 0;
+                                      return (
+                                        <td
+                                          key={m.id}
+                                          className="py-2 px-1.5 text-center tabular-nums"
+                                        >
+                                          {count > 0 ? (
+                                            <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-black">
+                                              ✓{count > 1 ? `×${count}` : ''}
+                                            </span>
+                                          ) : (
+                                            <span className="text-slate-300 font-bold">
+                                              —
+                                            </span>
+                                          )}
+                                        </td>
+                                      );
+                                    })}
+                                    <td className="py-2 px-2 text-center tabular-nums whitespace-nowrap">
+                                      {quizDone ? (
+                                        <span className="inline-block px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 font-extrabold">
+                                          {s.quizHighScore} он.
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-300 font-bold">
+                                          —
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2 text-center font-extrabold text-slate-800 tabular-nums whitespace-nowrap">
+                                      {s.completedTables.length}/10
+                                    </td>
+                                    <td className="py-2 pl-2">
+                                      {tMistakes.length === 0 &&
+                                      fMistakes.length === 0 ? (
+                                        <span className="text-emerald-700 font-bold">
+                                          Алдаагүй ✓
+                                        </span>
+                                      ) : (
+                                        <div className="flex flex-wrap gap-1 tabular-nums">
+                                          {tMistakes.slice(0, 2).map(([tk, c]) => (
+                                            <span
+                                              key={tk}
+                                              className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-950 font-bold text-[11px]"
+                                            >
+                                              {getTaskLabel(tk)} ({c})
+                                            </span>
+                                          ))}
+                                          {fMistakes.slice(0, 3).map(([fk, c]) => (
+                                            <span
+                                              key={fk}
+                                              className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-800 font-extrabold text-[11px]"
+                                            >
+                                              {fk.replace('x', '×')} ({c})
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </section>
+
                     {/* 1-10 Table Mastery Class Overview */}
                     <section className="bg-slate-50/70 border border-slate-200 rounded-2xl p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1142,9 +2113,159 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                               <div className="mt-1.5 text-[11px] text-slate-600 tabular-nums">
                                 {t.mastered}/{students.length} цээж · {t.practicing} давт.
                               </div>
+                              {t.errors > 0 && (
+                                <div className="mt-0.5 text-[10px] font-bold text-rose-600 tabular-nums">
+                                  🎯 {t.errors} алдаа
+                                </div>
+                              )}
                             </button>
                           );
                         })}
+                      </div>
+                    </section>
+
+                    {/* Class Mistake Diagnostics (By Assignment + By Multiplication Fact) */}
+                    <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                      {/* Left: Mistakes by Task / Assignment */}
+                      <div className="lg:col-span-5 bg-amber-50/75 border border-amber-200 rounded-2xl p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="font-display text-sm sm:text-base font-extrabold text-amber-950 inline-flex items-center gap-1.5">
+                              <Target className="w-4 h-4 text-amber-700 shrink-0" />
+                              <span>Аль даалгавар дээр алдаж байна?</span>
+                            </h3>
+                            <p className="text-xs text-amber-900/75 mt-0.5">
+                              Даалгавар дээр дарж алдсан сурагчдыг шүүнэ үү.
+                            </p>
+                          </div>
+                          {selectedTaskKey && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sound.playPop();
+                                setSelectedTaskKey(null);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                            >
+                              Цуцлах ×
+                            </button>
+                          )}
+                        </div>
+
+                        {topClassTaskMistakes.length === 0 ? (
+                          <p className="text-xs text-slate-600 bg-white/80 border border-amber-100 rounded-xl px-3 py-2">
+                            Одоогоор даалгаврын алдаа бүртгэгдээгүй байна.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {topClassTaskMistakes.map((item) => {
+                              const active = selectedTaskKey === item.taskKey;
+                              return (
+                                <button
+                                  key={item.taskKey}
+                                  type="button"
+                                  onClick={() => {
+                                    sound.playPop();
+                                    setSelectedTaskKey(
+                                      active ? null : item.taskKey
+                                    );
+                                  }}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold tabular-nums transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-xs'
+                                      : 'bg-white border-amber-200 text-amber-950 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  <span>{item.label}</span>
+                                  <span
+                                    className={`text-[11px] font-bold ${
+                                      active ? 'text-slate-900' : 'text-rose-700'
+                                    }`}
+                                  >
+                                    {item.errors} алдаа · {item.studentCount} сур.
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Mistakes by Multiplication Fact */}
+                      <div className="lg:col-span-7 bg-rose-50/75 border border-rose-200 rounded-2xl p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="font-display text-sm sm:text-base font-extrabold text-rose-950 inline-flex items-center gap-1.5">
+                              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                              <span>Аль бодлого дээр хамгийн их алдаж байна?</span>
+                            </h3>
+                            <p className="text-xs text-rose-800/80 mt-0.5">
+                              Бодлого дээр дарж тухайн бодлогыг алдсан сурагчдыг шүүж харна уу.
+                            </p>
+                          </div>
+                          {selectedMistakeFact && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sound.playPop();
+                                setSelectedMistakeFact(null);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-xs font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                            >
+                              Шүүлт цуцлах ({selectedMistakeFact.replace('x', '×')}) ×
+                            </button>
+                          )}
+                        </div>
+
+                        {topClassMistakeFacts.length === 0 ? (
+                          <p className="text-xs text-slate-600 bg-white/80 border border-rose-100 rounded-xl px-3 py-2">
+                            Одоогоор сурагчдад алдаа бүртгэгдээгүй байна.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {topClassMistakeFacts.map((item) => {
+                                const active = selectedMistakeFact === item.fact;
+                                return (
+                                  <button
+                                    key={item.fact}
+                                    type="button"
+                                    onClick={() => {
+                                      sound.playPop();
+                                      setSelectedMistakeFact(
+                                        active ? null : item.fact
+                                      );
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold tabular-nums transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-rose-600 border-rose-700 text-white shadow-xs'
+                                        : 'bg-white border-rose-200 text-rose-950 hover:bg-rose-100'
+                                    }`}
+                                  >
+                                    <span>{item.fact.replace('x', '×')}</span>
+                                    <span
+                                      className={`text-[11px] font-bold ${
+                                        active ? 'text-rose-100' : 'text-rose-600'
+                                      }`}
+                                    >
+                                      {item.errors} алдаа · {item.studentCount} сур.
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {topClassMistakeTables.length > 0 && (
+                              <div className="text-xs text-rose-900 font-semibold tabular-nums">
+                                Анхаарах хүрдүүд:{' '}
+                                <span className="font-bold">
+                                  {topClassMistakeTables
+                                    .map((t) => `${t.table}-ийн хүрд (${t.errors})`)
+                                    .join(' · ')}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </section>
 
@@ -1153,6 +2274,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
                         {[
                           { id: 'all' as const, label: `Бүгд (${students.length})` },
+                          {
+                            id: 'assign_done' as const,
+                            label: `✅ Даалгавар хийсэн (${homeworkDoneCount})`,
+                          },
+                          {
+                            id: 'assign_pending' as const,
+                            label: `❌ Хийгээгүй / дутуу (${homeworkPendingCount})`,
+                          },
+                          {
+                            id: 'mistakes' as const,
+                            label: `🎯 Алдаатай (${studentsWithMistakesCount})`,
+                          },
                           { id: 'master' as const, label: `🏆 Тэргүүлэгч (${fullMastersCount})` },
                           { id: 'practicing' as const, label: `🌱 Давтаж буй (${practicingCount})` },
                           { id: 'not_started' as const, label: `⏳ Эхлээгүй (${notStartedCount})` },
@@ -1196,6 +2329,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                 | 'tables'
                                 | 'score'
                                 | 'stars'
+                                | 'mistakes'
                                 | 'name'
                                 | 'recent'
                             )
@@ -1203,6 +2337,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                           className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 focus:border-sky-400 focus:outline-none cursor-pointer"
                         >
                           <option value="tables">Цээжилсэн хүрдээр</option>
+                          <option value="mistakes">Алдаа ихтэйгээр</option>
                           <option value="score">Тэмцээний оноогоор</option>
                           <option value="stars">Нийт одоор</option>
                           <option value="recent">Сүүлийн идэвхээр</option>
@@ -1233,6 +2368,41 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       </div>
                     </div>
 
+                    {(selectedTaskKey ||
+                      selectedMistakeFact ||
+                      selectedTableFilter !== null) && (
+                      <div className="flex flex-wrap items-center gap-2 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2 text-xs font-bold text-sky-900">
+                        <span>Идэвхтэй шүүлт:</span>
+                        {selectedTaskKey && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTaskKey(null)}
+                            className="px-2 py-0.5 rounded-lg bg-white border border-sky-300 text-sky-900 cursor-pointer"
+                          >
+                            {getTaskLabel(selectedTaskKey)} ×
+                          </button>
+                        )}
+                        {selectedMistakeFact && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMistakeFact(null)}
+                            className="px-2 py-0.5 rounded-lg bg-white border border-rose-300 text-rose-900 cursor-pointer"
+                          >
+                            Бодлого: {selectedMistakeFact.replace('x', '×')} ×
+                          </button>
+                        )}
+                        {selectedTableFilter !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTableFilter(null)}
+                            className="px-2 py-0.5 rounded-lg bg-white border border-sky-300 text-sky-900 cursor-pointer"
+                          >
+                            {selectedTableFilter}-ийн хүрд ×
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     {/* Evaluated Student List */}
                     {evaluatedStudents.length === 0 ? (
                       <div className="text-center py-8 bg-slate-50 border border-slate-200 rounded-2xl text-sm text-slate-600">
@@ -1259,6 +2429,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                     <span className="text-xs font-bold text-slate-400 tabular-nums">
                                       {idx + 1}.
                                     </span>
+                                    <span className="text-lg leading-none" aria-hidden="true">
+                                      {getAvatarById(student.avatarId).emoji}
+                                    </span>
                                     <h4 className="font-display text-base sm:text-lg font-black text-slate-900">
                                       {student.name}
                                     </h4>
@@ -1267,6 +2440,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                     >
                                       {evalInfo.label}
                                     </span>
+                                    {calculateDailyStreak(student.activeDays || []) >
+                                      0 && (
+                                      <span className="inline-flex items-center gap-0.5 text-xs font-extrabold text-orange-600 tabular-nums">
+                                        <Flame className="w-3.5 h-3.5" />
+                                        {calculateDailyStreak(
+                                          student.activeDays || []
+                                        )}{' '}
+                                        өдөр
+                                      </span>
+                                    )}
                                     <span aria-hidden="true" className="text-slate-300">
                                       ·
                                     </span>
@@ -1397,7 +2580,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                     }
                                     className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
                                   >
-                                    <span>Түүх</span>
+                                    <span>Алдаа ба түүх</span>
                                     {isExpanded ? (
                                       <ChevronUp className="w-3.5 h-3.5" />
                                     ) : (
@@ -1407,35 +2590,238 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                 </div>
                               </div>
 
-                              {/* Completed Star Missions Compact Row */}
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                                <span className="text-slate-500 font-semibold mr-1">
-                                  Даалгавар:
-                                </span>
-                                {STAR_MISSIONS.map((m) => {
-                                  const count =
-                                    student.missionCompletions?.[m.id] || 0;
-                                  return (
-                                    <span
-                                      key={m.id}
-                                      title={`${m.title} (${m.desc}): ${
-                                        count > 0
-                                          ? `${count} удаа биелүүлсэн`
-                                          : 'Хийгээгүй'
-                                      }`}
-                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold tabular-nums ${
-                                        count > 0
-                                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                          : 'bg-slate-50 text-slate-400 border border-slate-200'
+                              {/* Completed Assignments & Mistake Diagnosis Panel */}
+                              {(() => {
+                                const assignInfo = getDailyAssignmentInfo(student);
+                                const mistakesMap = getStudentMistakesMap(student);
+                                const taskMistakesEntries = Object.entries(
+                                  getStudentTaskMistakesMap(student)
+                                )
+                                  .filter(([, c]) => c > 0)
+                                  .sort((a, b) => b[1] - a[1]);
+                                const topMistakes = Object.entries(mistakesMap)
+                                  .filter(([, c]) => c > 0)
+                                  .sort((a, b) => b[1] - a[1])
+                                  .slice(0, 6);
+                                const tableMistakes = getTableMistakesBreakdown(student);
+                                const totalMistakes = getTotalStudentMistakes(student);
+                                const totalMissionsDone = STAR_MISSIONS.reduce(
+                                  (sum, m) =>
+                                    sum + (student.missionCompletions?.[m.id] || 0),
+                                  0
+                                );
+                                const quizDone = didStudentDoQuiz(student);
+
+                                return (
+                                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                                    {/* Left: Completed vs Incomplete Assignments */}
+                                    <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3 space-y-2">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-extrabold text-slate-800">
+                                          📋 Хийсэн / Хийгээгүй даалгавар
+                                        </span>
+                                        <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                                          Сорил: {totalMissionsDone} удаа
+                                        </span>
+                                      </div>
+
+                                      {assignInfo && currentAssignment && (
+                                        <div
+                                          className={`rounded-lg px-2.5 py-1.5 border text-xs flex flex-wrap items-center justify-between gap-1.5 ${
+                                            assignInfo.status === 'done'
+                                              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                              : assignInfo.status === 'in_progress'
+                                              ? 'bg-amber-50 border-amber-200 text-amber-950'
+                                              : 'bg-white border-rose-200 text-rose-800'
+                                          }`}
+                                        >
+                                          <span className="font-bold">
+                                            {assignInfo.status === 'done'
+                                              ? '✅ Багшийн өдрийн даалгавар: Гүйцэтгэсэн'
+                                              : assignInfo.status === 'in_progress'
+                                              ? '⏳ Багшийн өдрийн даалгавар: Хийж байна'
+                                              : '❌ Багшийн өдрийн даалгавар: Хийгээгүй'}
+                                          </span>
+                                          <span className="font-extrabold tabular-nums">
+                                            {assignInfo.correct}/{assignInfo.goal} зөв
+                                            {assignInfo.wrong > 0
+                                              ? ` · ${assignInfo.wrong} алдаа`
+                                              : ''}
+                                          </span>
+                                        </div>
+                                      )}
+
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {STAR_MISSIONS.map((m) => {
+                                          const count =
+                                            student.missionCompletions?.[m.id] || 0;
+                                          return (
+                                            <span
+                                              key={m.id}
+                                              title={`${m.title} (${m.desc}): ${
+                                                count > 0
+                                                  ? `${count} удаа биелүүлсэн`
+                                                  : 'Хийгээгүй'
+                                              }`}
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold tabular-nums ${
+                                                count > 0
+                                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                                  : 'bg-white text-slate-400 border border-slate-200'
+                                              }`}
+                                            >
+                                              <span aria-hidden="true">{m.emoji}</span>
+                                              <span>{m.title}</span>
+                                              {count > 0 ? (
+                                                <span className="text-emerald-700 font-black">
+                                                  ✓×{count}
+                                                </span>
+                                              ) : (
+                                                <span className="text-rose-400 font-bold">
+                                                  (хийгээгүй)
+                                                </span>
+                                              )}
+                                            </span>
+                                          );
+                                        })}
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold tabular-nums ${
+                                            quizDone
+                                              ? 'bg-sky-50 text-sky-900 border border-sky-200'
+                                              : 'bg-white text-slate-400 border border-slate-200'
+                                          }`}
+                                        >
+                                          <span aria-hidden="true">⚡</span>
+                                          <span>Хурдны тэмцээн</span>
+                                          {quizDone ? (
+                                            <span className="text-sky-700 font-black">
+                                              {student.quizHighScore} он.
+                                            </span>
+                                          ) : (
+                                            <span className="text-rose-400 font-bold">
+                                              (хийгээгүй)
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {/* Right: Which Tasks & Problems the Student Makes Mistakes On */}
+                                    <div
+                                      className={`border rounded-xl p-3 space-y-2 ${
+                                        totalMistakes > 0
+                                          ? 'bg-rose-50/60 border-rose-200'
+                                          : 'bg-slate-50/60 border-slate-200'
                                       }`}
                                     >
-                                      <span aria-hidden="true">{m.emoji}</span>
-                                      <span>{m.title.split(' ')[0]}</span>
-                                      {count > 0 && <span>×{count}</span>}
-                                    </span>
-                                  );
-                                })}
-                              </div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span
+                                          className={`text-xs font-extrabold ${
+                                            totalMistakes > 0
+                                              ? 'text-rose-950'
+                                              : 'text-slate-700'
+                                          }`}
+                                        >
+                                          🎯 Ямар даалгавар ба бодлого дээр алдаж байна?
+                                        </span>
+                                        <span
+                                          className={`text-[11px] font-bold tabular-nums ${
+                                            totalMistakes > 0
+                                              ? 'text-rose-700'
+                                              : 'text-emerald-700'
+                                          }`}
+                                        >
+                                          {totalMistakes > 0
+                                            ? `Нийт ${totalMistakes} алдаа`
+                                            : 'Алдаагүй ✓'}
+                                        </span>
+                                      </div>
+
+                                      {topMistakes.length === 0 &&
+                                      taskMistakesEntries.length === 0 ? (
+                                        <p className="text-xs text-slate-500">
+                                          Одоогоор алдсан даалгавар, бодлого бүртгэгдээгүй байна.
+                                        </p>
+                                      ) : (
+                                        <>
+                                          {taskMistakesEntries.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                              {taskMistakesEntries.map(
+                                                ([tk, count]) => (
+                                                  <span
+                                                    key={tk}
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] font-extrabold text-amber-950 tabular-nums"
+                                                  >
+                                                    <span>{getTaskLabel(tk)}</span>
+                                                    <span className="text-rose-700">
+                                                      ({count} алдаа)
+                                                    </span>
+                                                  </span>
+                                                )
+                                              )}
+                                            </div>
+                                          )}
+
+                                          {tableMistakes.length > 0 && (
+                                            <div className="text-[11px] font-bold text-rose-900 tabular-nums">
+                                              Анхаарах хүрд:{' '}
+                                              {tableMistakes
+                                                .slice(0, 3)
+                                                .map(
+                                                  (tm) =>
+                                                    `${tm.table}-ийн хүрд (${tm.errors} алдаа)`
+                                                )
+                                                .join(', ')}
+                                            </div>
+                                          )}
+
+                                          {topMistakes.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                              {topMistakes.map(
+                                                ([factKey, count]) => {
+                                                  const stillActive =
+                                                    (student.mistakeCounts?.[
+                                                      factKey
+                                                    ] || 0) > 0;
+                                                  return (
+                                                    <span
+                                                      key={factKey}
+                                                      title={
+                                                        stillActive
+                                                          ? 'Дахин давтах шаардлагатай'
+                                                          : 'Дараа нь зөв бодож зассан'
+                                                      }
+                                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-extrabold tabular-nums border ${
+                                                        stillActive
+                                                          ? 'bg-white border-rose-300 text-rose-800'
+                                                          : 'bg-white/80 border-emerald-200 text-slate-700'
+                                                      }`}
+                                                    >
+                                                      <span>
+                                                        {factKey.replace(
+                                                          'x',
+                                                          '×'
+                                                        )}
+                                                      </span>
+                                                      <span className="text-rose-600">
+                                                        ({count})
+                                                      </span>
+                                                      {!stillActive && (
+                                                        <span className="text-emerald-600">
+                                                          ✓
+                                                        </span>
+                                                      )}
+                                                    </span>
+                                                  );
+                                                }
+                                              )}
+                                            </div>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
 
                               {/* Inline Star Award Drawer inside Evaluation Tab */}
                               {awardingStudentId === student.id && (
@@ -1538,26 +2924,77 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                 </form>
                               )}
 
-                              {/* Expandable Student Activity Log */}
+                              {/* Expandable Student Mistake Log + Activity History */}
                               {isExpanded && (
-                                <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
-                                  {student.recentActivities.length === 0 ? (
-                                    <p className="text-xs text-slate-500">
-                                      Үйлдэл бүртгэгдээгүй байна.
-                                    </p>
-                                  ) : (
-                                    student.recentActivities.map((act) => (
-                                      <div
-                                        key={act.id}
-                                        className="flex items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100"
-                                      >
-                                        <span>{act.text}</span>
-                                        <span className="text-slate-400 shrink-0 tabular-nums">
-                                          {formatTimeMn(act.timestamp)}
-                                        </span>
+                                <div className="pt-2.5 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-2 gap-3">
+                                  {/* Recent Wrong Answers Log */}
+                                  <div className="space-y-1.5">
+                                    <div className="text-xs font-extrabold text-rose-900 inline-flex items-center gap-1">
+                                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                                      <span>Сүүлийн алдсан бодлогууд</span>
+                                    </div>
+                                    {!student.recentMistakes ||
+                                    student.recentMistakes.length === 0 ? (
+                                      <p className="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                                        Алдсан бодлогын дэлгэрэнгүй түүх алга байна.
+                                      </p>
+                                    ) : (
+                                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                        {student.recentMistakes.map((m) => (
+                                          <div
+                                            key={m.id}
+                                            className="flex flex-wrap items-center justify-between gap-2 text-xs bg-rose-50/70 rounded-xl px-3 py-2 border border-rose-100"
+                                          >
+                                            <div className="font-semibold text-slate-800 tabular-nums">
+                                              <strong className="text-rose-800 font-black">
+                                                {m.fact.replace('x', '×')}
+                                              </strong>{' '}
+                                              → «<span className="text-rose-700 font-bold">{m.given}</span>» гэж хариулсан{' '}
+                                              <span className="text-emerald-700 font-bold">
+                                                (зөв: {m.expected})
+                                              </span>
+                                            </div>
+                                            <span className="text-[11px] text-slate-600 shrink-0 tabular-nums">
+                                              {m.taskLabel ||
+                                                (m.taskKey
+                                                  ? getTaskLabel(m.taskKey)
+                                                  : m.mode === 'quiz'
+                                                  ? '⚡ Хурдны тэмцээн'
+                                                  : 'Дасгал')}{' '}
+                                              · {formatTimeMn(m.timestamp)}
+                                            </span>
+                                          </div>
+                                        ))}
                                       </div>
-                                    ))
-                                  )}
+                                    )}
+                                  </div>
+
+                                  {/* Recent Activity Feed */}
+                                  <div className="space-y-1.5">
+                                    <div className="text-xs font-extrabold text-slate-800 inline-flex items-center gap-1">
+                                      <Clock className="w-3.5 h-3.5 text-sky-600" />
+                                      <span>Хийсэн дасгал ба үйлдлүүд</span>
+                                    </div>
+                                    {student.recentActivities.length === 0 ? (
+                                      <p className="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                                        Үйлдэл бүртгэгдээгүй байна.
+                                      </p>
+                                    ) : (
+                                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                        {student.recentActivities.map((act) => (
+                                          <div
+                                            key={act.id}
+                                            className="flex items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100"
+                                          >
+                                            <span>{act.text}</span>
+                                            <span className="text-slate-400 shrink-0 tabular-nums">
+                                              {formatTimeMn(act.timestamp)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                               )}
                             </article>
@@ -1974,45 +3411,59 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {students.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      sound.playPop();
-                      const lines = students.map(
-                        (s, idx) =>
-                          `${idx + 1}. ${s.name} — Сурагчийн код: ${s.studentCode}${
-                            s.studentLogin ? ` (Нэр/утас: ${s.studentLogin})` : ''
-                          } | Эцэг эх: ${
-                            s.parentLogin ? `Утас ${s.parentLogin}` : `Код ${s.parentCode}`
-                          }`
-                      );
-                      const text = `🌟 2а ангийн Хүрдний ертөнц (${shareUrl})\n\n${lines.join('\n')}`;
-                      try {
-                        await navigator.clipboard.writeText(text);
-                        setCopiedAllCodes(true);
-                        window.setTimeout(() => setCopiedAllCodes(false), 2400);
-                      } catch {
-                        // Ignore
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl font-semibold text-sm cursor-pointer transition-colors ${
-                      copiedAllCodes
-                        ? 'bg-emerald-500 text-white'
-                        : 'bg-amber-100 text-amber-950 hover:bg-amber-200'
-                    }`}
-                  >
-                    {copiedAllCodes ? (
-                      <>
-                        <Check className="w-4 h-4" />
-                        <span>Бүх код хуулагдлаа!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-4 h-4" />
-                        <span>Бүх кодыг хуулах</span>
-                      </>
-                    )}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setShowPrintCards(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 hover:bg-sky-100 font-semibold text-sm cursor-pointer transition-colors"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Карт хэвлэх</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        sound.playPop();
+                        const lines = students.map(
+                          (s, idx) =>
+                            `${idx + 1}. ${s.name} — Сурагчийн код: ${s.studentCode}${
+                              s.studentLogin ? ` (Нэр/утас: ${s.studentLogin})` : ''
+                            } | Эцэг эх: ${
+                              s.parentLogin ? `Утас ${s.parentLogin}` : `Код ${s.parentCode}`
+                            }`
+                        );
+                        const text = `🌟 2а ангийн Хүрдний ертөнц (${shareUrl})\n\n${lines.join('\n')}`;
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          setCopiedAllCodes(true);
+                          window.setTimeout(() => setCopiedAllCodes(false), 2400);
+                        } catch {
+                          // Ignore
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl font-semibold text-sm cursor-pointer transition-colors ${
+                        copiedAllCodes
+                          ? 'bg-emerald-500 text-white'
+                          : 'bg-amber-100 text-amber-950 hover:bg-amber-200'
+                      }`}
+                    >
+                      {copiedAllCodes ? (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>Бүх код хуулагдлаа!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" />
+                          <span>Бүх кодыг хуулах</span>
+                        </>
+                      )}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -2632,6 +4083,97 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Printable A4 Student & Parent Login Cards Modal */}
+      {showPrintCards && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Нэвтрэх карт хэвлэх"
+        >
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 space-y-4">
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-display text-xl font-black text-slate-900">
+                  🖨️ Сурагч ба эцэг эхийн нэвтрэх карт ({students.length} хүүхэд)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Хэвлээд хайчлан сурагч бүрт өгөхөд бэлэн A4 загвар
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    window.print();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white hover:bg-sky-600 font-display font-extrabold text-sm cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Хэвлэх (Print)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPrintCards(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold text-sm cursor-pointer"
+                >
+                  Хаах
+                </button>
+              </div>
+            </div>
+
+            <div
+              id="printable-login-cards"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+            >
+              {students.map((s) => (
+                <div
+                  key={s.id}
+                  className="border-2 border-dashed border-slate-300 rounded-2xl p-4 bg-white break-inside-avoid space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                    <div className="font-display font-black text-base text-slate-900">
+                      🌟 2а анги — {s.name}
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500 truncate max-w-[160px]">
+                      Хүрдний ертөнц
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5">
+                      <div className="font-bold text-sky-800">🎒 Сурагч</div>
+                      <div className="font-display text-base font-black text-slate-900 tabular-nums mt-0.5">
+                        Код: {s.studentCode}
+                      </div>
+                      {s.studentLogin && (
+                        <div className="text-[11px] text-slate-600 mt-0.5 truncate">
+                          Нэр: {s.studentLogin}
+                        </div>
+                      )}
+                    </div>
+                    <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                      <div className="font-bold text-rose-800">👨‍👩‍👧 Эцэг эх</div>
+                      <div className="font-display text-base font-black text-slate-900 tabular-nums mt-0.5">
+                        Код: {s.parentCode}
+                      </div>
+                      {s.parentLogin && (
+                        <div className="text-[11px] text-slate-600 mt-0.5 truncate">
+                          Утас: {s.parentLogin}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate">
+                    Хаяг: {shareUrl}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

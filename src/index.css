@@ -45,3 +45,24 @@
     animation: none;
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-login-cards,
+  #printable-login-cards * {
+    visibility: visible;
+  }
+  #printable-login-cards {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    background: #ffffff;
+    padding: 12mm;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+

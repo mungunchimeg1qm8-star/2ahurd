@@ -18,6 +18,12 @@ interface QuizModeProps {
     stars: number;
     correctCount: number;
   }) => boolean;
+  onRecordMistake?: (
+    a: number,
+    b: number,
+    given?: number,
+    expected?: number
+  ) => void;
 }
 
 type Difficulty = 'easy' | 'medium' | 'all';
@@ -28,6 +34,7 @@ export const QuizMode: React.FC<QuizModeProps> = ({
   highScore,
   bestStreak,
   onFinishQuiz,
+  onRecordMistake,
 }) => {
   const [phase, setPhase] = useState<'ready' | 'playing' | 'finished'>('ready');
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
@@ -146,6 +153,7 @@ export const QuizMode: React.FC<QuizModeProps> = ({
       setStreak(0);
       setWrongPicks((prev) => [...prev, val]);
       setFlashState('wrong');
+      onRecordMistake?.(question.a, question.b, val, question.answer);
       window.setTimeout(() => {
         setFlashState('none');
       }, 280);

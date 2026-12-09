@@ -6,6 +6,30 @@ export interface StarGiftItem {
   timestamp: string;
 }
 
+export interface DailyAssignment {
+  tables: number[];
+  title: string;
+  updatedAt: string;
+}
+
+export interface MistakeLogItem {
+  id: string;
+  fact: string;
+  expected: string;
+  given: string;
+  mode: 'practice' | 'quiz';
+  taskKey?: string;
+  taskLabel?: string;
+  timestamp: string;
+}
+
+export interface AssignmentProgress {
+  assignmentUpdatedAt: string;
+  correctCount: number;
+  wrongCount: number;
+  tablesSolved: Record<string, number>;
+}
+
 export interface StudentProgress {
   studentId: string | null;
   studentToken: string | null;
@@ -13,9 +37,17 @@ export interface StudentProgress {
   studentCode: string;
   studentLogin: string;
   hasStudentPassword: boolean;
+  avatarId: string;
   completedTables: number[];
   tableCorrectCounts: Record<number, number>;
   missionCompletions: Record<string, number>;
+  mistakeCounts: Record<string, number>;
+  mistakeHistory: Record<string, number>;
+  taskMistakeCounts: Record<string, number>;
+  recentMistakes: MistakeLogItem[];
+  assignmentProgress: AssignmentProgress | null;
+  activeDays: string[];
+  seenGiftIds: string[];
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -38,9 +70,17 @@ export const DEFAULT_PROGRESS: StudentProgress = {
   studentCode: '',
   studentLogin: '',
   hasStudentPassword: false,
+  avatarId: 'owl',
   completedTables: [],
   tableCorrectCounts: {},
   missionCompletions: {},
+  mistakeCounts: {},
+  mistakeHistory: {},
+  taskMistakeCounts: {},
+  recentMistakes: [],
+  assignmentProgress: null,
+  activeDays: [],
+  seenGiftIds: [],
   quizHighScore: 0,
   quizBestStreak: 0,
   quizBestStars: 0,
@@ -53,6 +93,73 @@ export const DEFAULT_PROGRESS: StudentProgress = {
   gamesPlayed: 0,
   muted: false,
 };
+
+export function getTodayDateStr(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ulaanbaatar',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to local ISO date
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function calculateDailyStreak(activeDays: string[] = []): number {
+  if (!Array.isArray(activeDays) || activeDays.length === 0) return 0;
+  const daySet = new Set(activeDays);
+  const today = getTodayDateStr();
+  const baseDate = new Date(`${today}T12:00:00Z`);
+  if (Number.isNaN(baseDate.getTime())) return 0;
+
+  let cursor = new Date(baseDate);
+  if (!daySet.has(today)) {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    const yesterday = cursor.toISOString().slice(0, 10);
+    if (!daySet.has(yesterday)) {
+      return 0;
+    }
+  }
+
+  let streak = 0;
+  for (let i = 0; i < 60; i++) {
+    const key = cursor.toISOString().slice(0, 10);
+    if (!daySet.has(key)) break;
+    streak += 1;
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+  return streak;
+}
+
+export function getRecent7Days(activeDays: string[] = []): Array<{
+  date: string;
+  label: string;
+  active: boolean;
+}> {
+  const daySet = new Set(activeDays);
+  const today = getTodayDateStr();
+  const base = new Date(`${today}T12:00:00Z`);
+  const weekdayLabels = ['Ня', 'Да', 'Мя', 'Лх', 'Пү', 'Ба', 'Бя'];
+  const result: Array<{ date: string; label: string; active: boolean }> = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = new Date(base);
+    d.setUTCDate(d.getUTCDate() - offset);
+    const iso = d.toISOString().slice(0, 10);
+    result.push({
+      date: iso,
+      label: offset === 0 ? 'Өнөө' : weekdayLabels[d.getUTCDay()],
+      active: daySet.has(iso),
+    });
+  }
+  return result;
+}
 
 export function loadProgress(): StudentProgress {
   if (typeof window === 'undefined') return DEFAULT_PROGRESS;
@@ -86,6 +193,7 @@ export function loadProgress(): StudentProgress {
       studentLogin:
         typeof parsed.studentLogin === 'string' ? parsed.studentLogin : '',
       hasStudentPassword: Boolean(parsed.hasStudentPassword),
+      avatarId: typeof parsed.avatarId === 'string' ? parsed.avatarId : 'owl',
       completedTables: Array.isArray(parsed.completedTables)
         ? parsed.completedTables
         : [],
@@ -97,6 +205,27 @@ export function loadProgress(): StudentProgress {
         parsed.missionCompletions && typeof parsed.missionCompletions === 'object'
           ? parsed.missionCompletions
           : {},
+      mistakeCounts:
+        parsed.mistakeCounts && typeof parsed.mistakeCounts === 'object'
+          ? parsed.mistakeCounts
+          : {},
+      mistakeHistory:
+        parsed.mistakeHistory && typeof parsed.mistakeHistory === 'object'
+          ? parsed.mistakeHistory
+          : {},
+      taskMistakeCounts:
+        parsed.taskMistakeCounts && typeof parsed.taskMistakeCounts === 'object'
+          ? parsed.taskMistakeCounts
+          : {},
+      recentMistakes: Array.isArray(parsed.recentMistakes)
+        ? parsed.recentMistakes
+        : [],
+      assignmentProgress:
+        parsed.assignmentProgress && typeof parsed.assignmentProgress === 'object'
+          ? parsed.assignmentProgress
+          : null,
+      activeDays: Array.isArray(parsed.activeDays) ? parsed.activeDays : [],
+      seenGiftIds: Array.isArray(parsed.seenGiftIds) ? parsed.seenGiftIds : [],
       earnedStars,
       teacherStars,
       parentStars,

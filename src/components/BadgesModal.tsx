@@ -1,13 +1,23 @@
 import React, { useState } from 'react';
-import { X, Award, RotateCcw } from 'lucide-react';
-import { ALL_TABLES, TABLE_THEMES } from '../data/tables';
-import { StudentProgress } from '../utils/storage';
+import { X, Award, RotateCcw, Flame, Lock, Check } from 'lucide-react';
+import {
+  ALL_TABLES,
+  AVATARS,
+  TABLE_THEMES,
+  getAvatarById,
+} from '../data/tables';
+import {
+  StudentProgress,
+  calculateDailyStreak,
+  getRecent7Days,
+} from '../utils/storage';
 import { sound } from '../utils/sound';
 
 interface BadgesModalProps {
   isOpen: boolean;
   onClose: () => void;
   progress: StudentProgress;
+  onSelectAvatar: (avatarId: string) => void;
   onResetProgress: () => void;
 }
 
@@ -15,11 +25,16 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
   isOpen,
   onClose,
   progress,
+  onSelectAvatar,
   onResetProgress,
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
 
   if (!isOpen) return null;
+
+  const dailyStreak = calculateDailyStreak(progress.activeDays);
+  const recentDays = getRecent7Days(progress.activeDays);
+  const currentAvatar = getAvatarById(progress.avatarId);
 
   const achievements = [
     {
@@ -149,6 +164,110 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
               ))}
             </div>
           )}
+        </div>
+
+        {/* Daily Streak & 7-Day Activity Dots */}
+        <div className="mb-5 bg-gradient-to-r from-orange-50 via-amber-50 to-yellow-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="w-11 h-11 rounded-2xl bg-white border border-amber-200 flex items-center justify-center text-2xl shrink-0">
+              {currentAvatar.emoji}
+            </span>
+            <div>
+              <div className="flex items-center gap-1.5 font-display font-black text-slate-900 text-sm sm:text-base">
+                <Flame className="w-4 h-4 text-orange-500 shrink-0" />
+                <span className="tabular-nums">
+                  {dailyStreak > 0
+                    ? `${dailyStreak} өдөр дараалан давтсан!`
+                    : 'Өнөөдөр давтлагаа эхлүүлээрэй!'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                Сүүлийн 7 хоногийн давталтын ирц
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {recentDays.map((day) => (
+              <div
+                key={day.date}
+                className="flex flex-col items-center gap-1"
+                title={day.date}
+              >
+                <span
+                  className={`w-7 h-7 rounded-xl flex items-center justify-center text-xs font-black ${
+                    day.active
+                      ? 'bg-emerald-500 text-white shadow-xs'
+                      : 'bg-white border border-amber-200 text-slate-300'
+                  }`}
+                >
+                  {day.active ? '✓' : '·'}
+                </span>
+                <span className="text-[10px] font-bold text-slate-500">
+                  {day.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Unlockable Star Avatar Picker */}
+        <div className="mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <h3 className="font-display text-base font-extrabold text-slate-800">
+              Миний дүр (Аватар сонгох)
+            </h3>
+            <span className="text-xs font-bold text-amber-700 tabular-nums">
+              Одоогийн од: {progress.totalStarsEarned} ⭐
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {AVATARS.map((av) => {
+              const unlocked = progress.totalStarsEarned >= av.minStars;
+              const selected = (progress.avatarId || 'owl') === av.id;
+              return (
+                <button
+                  key={av.id}
+                  type="button"
+                  disabled={!unlocked}
+                  onClick={() => {
+                    if (!unlocked) return;
+                    sound.playCorrect();
+                    onSelectAvatar(av.id);
+                  }}
+                  className={`rounded-2xl border-2 p-2.5 text-left transition-all flex items-center gap-2.5 ${
+                    selected
+                      ? 'bg-sky-50 border-sky-400 ring-2 ring-sky-200 cursor-pointer'
+                      : unlocked
+                      ? 'bg-white border-slate-200 hover:border-sky-300 cursor-pointer'
+                      : 'bg-slate-50 border-slate-100 opacity-65 cursor-not-allowed'
+                  }`}
+                >
+                  <span className="text-2xl leading-none shrink-0">
+                    {av.emoji}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-display font-extrabold text-xs text-slate-900 truncate">
+                      {av.name}
+                    </div>
+                    <div className="text-[11px] font-bold mt-0.5 tabular-nums flex items-center gap-1">
+                      {selected ? (
+                        <span className="text-sky-700 inline-flex items-center gap-0.5">
+                          <Check className="w-3 h-3" /> Сонгосон
+                        </span>
+                      ) : unlocked ? (
+                        <span className="text-emerald-700">Нээгдсэн</span>
+                      ) : (
+                        <span className="text-slate-500 inline-flex items-center gap-0.5">
+                          <Lock className="w-3 h-3" /> {av.minStars} ⭐
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Table Mastery Grid */}

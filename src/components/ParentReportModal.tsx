@@ -13,13 +13,20 @@ import {
   Star,
   Target,
   History,
+  Flame,
 } from 'lucide-react';
 import {
   ALL_TABLES,
   CORE_TABLES,
   STAR_MISSIONS,
   TABLE_THEMES,
+  getAvatarById,
 } from '../data/tables';
+import {
+  DailyAssignment,
+  calculateDailyStreak,
+  getRecent7Days,
+} from '../utils/storage';
 import { sound } from '../utils/sound';
 
 interface ActivityItem {
@@ -39,11 +46,14 @@ interface StarGiftItem {
 interface ParentReportData {
   id: string;
   name: string;
+  avatarId?: string;
   parentLogin: string | null;
   hasParentPassword: boolean;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
   missionCompletions?: Record<string, number>;
+  mistakeCounts?: Record<string, number>;
+  activeDays?: string[];
   quizHighScore: number;
   quizBestStreak: number;
   totalCorrectAnswers: number;
@@ -55,6 +65,7 @@ interface ParentReportData {
   gamesPlayed?: number;
   lastActivity: string;
   recentActivities?: ActivityItem[];
+  dailyAssignment?: DailyAssignment | null;
   updatedAt: string;
 }
 
@@ -588,22 +599,27 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
           <div className="space-y-5">
             {/* Student Header & Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200 rounded-2xl p-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold mb-0.5">
-                  <span className="text-sky-700">2а ангийн сурагч</span>
-                  <span aria-hidden="true" className="text-slate-300">
-                    ·
-                  </span>
-                  <span className={`font-extrabold ${evalStatus.toneClass}`}>
-                    {evalStatus.label}
-                  </span>
+              <div className="flex items-center gap-3">
+                <span className="w-12 h-12 rounded-2xl bg-white border border-sky-200 flex items-center justify-center text-2xl shrink-0">
+                  {getAvatarById(report.avatarId).emoji}
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold mb-0.5">
+                    <span className="text-sky-700">2а ангийн сурагч</span>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span className={`font-extrabold ${evalStatus.toneClass}`}>
+                      {evalStatus.label}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-2xl font-black text-slate-900">
+                    {report.name}
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Сүүлийн идэвх: {report.lastActivity} · {formatDateMn(report.updatedAt)}
+                  </p>
                 </div>
-                <h3 className="font-display text-2xl font-black text-slate-900">
-                  {report.name}
-                </h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Сүүлийн идэвх: {report.lastActivity} · {formatDateMn(report.updatedAt)}
-                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -811,6 +827,105 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* 7-Day Attendance Streak & Teacher's Daily Assignment */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-orange-50/75 border border-amber-200 rounded-2xl p-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-1.5 font-display font-black text-sm text-slate-900 tabular-nums">
+                    <Flame className="w-4 h-4 text-orange-500 shrink-0" />
+                    <span>
+                      {calculateDailyStreak(report.activeDays || []) > 0
+                        ? `${calculateDailyStreak(report.activeDays || [])} өдөр дараалан давтсан`
+                        : 'Өнөөдөр давтлагаа эхлүүлэх'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Сүүлийн 7 хоногийн ирц
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  {getRecent7Days(report.activeDays || []).map((day) => (
+                    <div
+                      key={day.date}
+                      className="flex flex-col items-center gap-0.5"
+                      title={day.date}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black ${
+                          day.active
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-white border border-amber-200 text-slate-300'
+                        }`}
+                      >
+                        {day.active ? '✓' : '·'}
+                      </span>
+                      <span className="text-[9px] font-bold text-slate-500">
+                        {day.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 flex flex-col justify-center">
+                <div className="text-xs font-extrabold text-indigo-800">
+                  📌 Багшийн өнөөдрийн даалгавар
+                </div>
+                {report.dailyAssignment &&
+                report.dailyAssignment.tables.length > 0 ? (
+                  <>
+                    <div className="font-display font-black text-sm text-slate-900 mt-0.5">
+                      {report.dailyAssignment.title}
+                    </div>
+                    <div className="text-[11px] font-semibold text-indigo-700 mt-1 tabular-nums">
+                      Оноосон хүрд:{' '}
+                      {report.dailyAssignment.tables
+                        .map((n) => `${n}-ийн хүрд`)
+                        .join(', ')}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs text-slate-600 mt-1">
+                    Өнөөдөр тусгайлан оноосон даалгавар байхгүй байна.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Tricky Facts for Parent to Practice at Home */}
+            {(() => {
+              const mistakes = Object.entries(report.mistakeCounts || {})
+                .filter(([, count]) => count > 0)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 6);
+              if (mistakes.length === 0) return null;
+              return (
+                <div className="bg-rose-50/75 border border-rose-200 rounded-2xl p-4 space-y-2">
+                  <div className="text-xs font-extrabold text-rose-900">
+                    🎯 Гэртээ хамт анхаарч давтах бодлогууд
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {mistakes.map(([fact, count]) => {
+                      const [aStr, bStr] = fact.split('x');
+                      const a = Number(aStr);
+                      const b = Number(bStr);
+                      return (
+                        <span
+                          key={fact}
+                          className="bg-white border border-rose-200 rounded-xl px-3 py-1 text-xs font-display font-black text-slate-900 tabular-nums"
+                        >
+                          {a} × {b} = {a * b}{' '}
+                          <span className="text-rose-600 font-semibold">
+                            ({count} алдсан)
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Parent Star Gifting Card */}
             <form

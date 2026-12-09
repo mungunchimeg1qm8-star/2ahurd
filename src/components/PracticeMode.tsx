@@ -19,23 +19,38 @@ import {
   generateChoices,
   getRandomQuestion,
 } from '../data/tables';
+import { DailyAssignment } from '../utils/storage';
 import { sound } from '../utils/sound';
 
 interface PracticeModeProps {
   completedTables: number[];
   tableCorrectCounts: Record<number, number>;
   missionCompletions: Record<string, number>;
+  mistakeCounts: Record<string, number>;
+  dailyAssignment: DailyAssignment | null;
   totalStarsEarned: number;
-  onRecordAnswer: (tableNum: number, isCorrect: boolean) => boolean;
+  onRecordAnswer: (
+    tableNum: number,
+    multiplier: number,
+    isCorrect: boolean,
+    detail?: {
+      wrongGiven?: string;
+      expectedAnswer?: string;
+      isAssignedPractice?: boolean;
+      taskKey?: string;
+      taskLabel?: string;
+    }
+  ) => boolean;
   onEarnStars: (
     stars: number,
     reason: string,
     completedMissionId?: string
   ) => void;
   initialTable?: number | null;
+  initialMode?: 'assigned' | 'mistakes' | null;
 }
 
-type TableFilter = 'core' | 'all' | number;
+type TableFilter = 'core' | 'all' | 'assigned' | 'mistakes' | number;
 type QuestionStyle = 'product' | 'missing' | 'truefalse' | 'compare';
 
 interface BuiltProblem {
@@ -75,9 +90,12 @@ function generateMissingFactorChoices(targetFactor: number): number[] {
 function buildProblem(
   tables: number[],
   style: QuestionStyle,
-  prevKey?: string
+  prevKey?: string,
+  forcedPair?: { a: number; b: number } | null
 ): BuiltProblem {
-  const q = getRandomQuestion(tables, prevKey);
+  const q = forcedPair
+    ? { a: forcedPair.a, b: forcedPair.b, answer: forcedPair.a * forcedPair.b }
+    : getRandomQuestion(tables, prevKey);
   const rightQ = getRandomQuestion(tables);
 
   // For true/false: 50% exact, 50% plausible distractor
@@ -130,13 +148,28 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   completedTables,
   tableCorrectCounts,
   missionCompletions,
+  mistakeCounts,
+  dailyAssignment,
   totalStarsEarned,
   onRecordAnswer,
   onEarnStars,
   initialTable,
+  initialMode,
 }) => {
+  const activeMistakeEntries = Object.entries(mistakeCounts)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1]);
+
   const startingFilter: TableFilter =
-    typeof initialTable === 'number' && initialTable >= 1 && initialTable <= 10
+    initialMode === 'assigned' &&
+    dailyAssignment &&
+    dailyAssignment.tables.length > 0
+      ? 'assigned'
+      : initialMode === 'mistakes' && activeMistakeEntries.length > 0
+      ? 'mistakes'
+      : typeof initialTable === 'number' &&
+        initialTable >= 1 &&
+        initialTable <= 10
       ? initialTable
       : 'core';
   const [filter, setFilter] = useState<TableFilter>(startingFilter);
@@ -145,10 +178,45 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   const [missionProgress, setMissionProgress] = useState<number>(0);
   const [freeStarCounter, setFreeStarCounter] = useState<number>(0);
 
+  const pickMistakePair = (
+    mistakesObj: Record<string, number>,
+    prevKey?: string
+  ): { a: number; b: number } | null => {
+    const pairs = Object.entries(mistakesObj).filter(([, c]) => c > 0);
+    if (pairs.length === 0) return null;
+    const candidates =
+      pairs.length > 1 ? pairs.filter(([k]) => k !== prevKey) : pairs;
+    const pool = candidates.length > 0 ? candidates : pairs;
+    const [pickedKey] = pool[Math.floor(Math.random() * Math.min(pool.length, 6))];
+    const parts = pickedKey.split('x');
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    if (a >= 1 && a <= 10 && b >= 1 && b <= 10) {
+      return { a, b };
+    }
+    return null;
+  };
+
+  const getAllowedTables = (
+    currentFilter: TableFilter,
+    mission: StarMission | null
+  ): number[] => {
+    if (mission) return mission.tables;
+    if (currentFilter === 'assigned') {
+      return dailyAssignment?.tables.length ? dailyAssignment.tables : CORE_TABLES;
+    }
+    if (currentFilter === 'core') return CORE_TABLES;
+    if (currentFilter === 'all') return ALL_TABLES;
+    if (currentFilter === 'mistakes') return CORE_TABLES;
+    return [currentFilter];
+  };
+
   const [problem, setProblem] = useState<BuiltProblem>(() =>
     buildProblem(
-      typeof startingFilter === 'number' ? [startingFilter] : CORE_TABLES,
-      'product'
+      getAllowedTables(startingFilter, null),
+      'product',
+      undefined,
+      startingFilter === 'mistakes' ? pickMistakePair(mistakeCounts) : null
     )
   );
   const [typedAnswer, setTypedAnswer] = useState<string>('');
@@ -168,16 +236,6 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
 
   const timeoutRef = useRef<number | null>(null);
 
-  const getAllowedTables = (
-    currentFilter: TableFilter,
-    mission: StarMission | null
-  ): number[] => {
-    if (mission) return mission.tables;
-    if (currentFilter === 'core') return CORE_TABLES;
-    if (currentFilter === 'all') return ALL_TABLES;
-    return [currentFilter];
-  };
-
   const pickStyleForMission = (
     mission: StarMission | null,
     fallbackStyle: QuestionStyle
@@ -193,17 +251,31 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     currentFilter: TableFilter,
     currentStyle: QuestionStyle,
     mission: StarMission | null,
-    prevKey?: string
+    prevKey?: string,
+    overrideMistakes?: Record<string, number>
   ) => {
     if (timeoutRef.current) {
       window.clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
     const nextStyle = pickStyleForMission(mission, currentStyle);
+    const sourceMistakes = overrideMistakes || mistakeCounts;
+    const forcedPair =
+      !mission && currentFilter === 'mistakes'
+        ? pickMistakePair(sourceMistakes, prevKey)
+        : null;
+    const effectiveFilter =
+      !mission && currentFilter === 'mistakes' && !forcedPair
+        ? 'core'
+        : currentFilter;
+    if (effectiveFilter !== currentFilter) {
+      setFilter(effectiveFilter);
+    }
     const nextProblem = buildProblem(
-      getAllowedTables(currentFilter, mission),
+      getAllowedTables(effectiveFilter, mission),
       nextStyle,
-      prevKey
+      prevKey,
+      forcedPair
     );
     setProblem(nextProblem);
     setTypedAnswer('');
@@ -257,9 +329,26 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     setSessionCorrect((c) => c + 1);
     setSessionStreak((s) => s + 1);
 
-    const justMastered = onRecordAnswer(problem.a, true);
+    const isAssigned = Boolean(
+      dailyAssignment &&
+        dailyAssignment.tables.length > 0 &&
+        (filter === 'assigned' ||
+          (!activeMission && dailyAssignment.tables.includes(problem.a)))
+    );
+    const justMastered = onRecordAnswer(problem.a, problem.b, true, {
+      isAssignedPractice: isAssigned,
+    });
     if (justMastered) {
       setNewlyMasteredTable(problem.a);
+    }
+
+    const factKey = `${problem.a}x${problem.b}`;
+    const updatedMistakesPreview = { ...mistakeCounts };
+    if ((updatedMistakesPreview[factKey] || 0) > 0) {
+      updatedMistakesPreview[factKey] = updatedMistakesPreview[factKey] - 1;
+      if (updatedMistakesPreview[factKey] <= 0) {
+        delete updatedMistakesPreview[factKey];
+      }
     }
 
     if (activeMission) {
@@ -297,7 +386,13 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     const prevKey = `${problem.a}x${problem.b}`;
     timeoutRef.current = window.setTimeout(() => {
       setStarRewardBanner(null);
-      loadNextQuestion(filter, questionStyle, activeMission, prevKey);
+      loadNextQuestion(
+        filter,
+        questionStyle,
+        activeMission,
+        prevKey,
+        updatedMistakesPreview
+      );
     }, 1500);
   };
 
@@ -309,7 +404,39 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     if (!wrongPicks.includes(picked)) {
       setWrongPicks((prev) => [...prev, picked]);
     }
-    onRecordAnswer(problem.a, false);
+    const isAssigned = Boolean(
+      dailyAssignment &&
+        dailyAssignment.tables.length > 0 &&
+        (filter === 'assigned' ||
+          (!activeMission && dailyAssignment.tables.includes(problem.a)))
+    );
+    let wrongGiven = String(picked);
+    let expectedAnswer = String(problem.answer);
+    if (problem.style === 'missing') {
+      expectedAnswer = String(problem.b);
+    } else if (problem.style === 'truefalse') {
+      wrongGiven = picked === 'true' ? 'Үнэн' : 'Худал';
+      expectedAnswer = problem.isStatementTrue ? 'Үнэн' : 'Худал';
+    } else if (problem.style === 'compare') {
+      expectedAnswer = problem.compareSymbol;
+    }
+    const taskKey = activeMission
+      ? `mission:${activeMission.id}`
+      : filter === 'assigned'
+      ? 'assigned'
+      : `table:${problem.a}`;
+    const taskLabel = activeMission
+      ? `${activeMission.emoji} ${activeMission.title}`
+      : filter === 'assigned'
+      ? '📌 Өдрийн даалгавар'
+      : `${problem.a}-ийн хүрдний дасгал`;
+    onRecordAnswer(problem.a, problem.b, false, {
+      wrongGiven,
+      expectedAnswer,
+      isAssignedPractice: isAssigned,
+      taskKey,
+      taskLabel,
+    });
   };
 
   const handleNumericPick = (chosenValue: number) => {
@@ -489,6 +616,34 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
             >
               1–10 бүгд
             </button>
+
+            {dailyAssignment && dailyAssignment.tables.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleSelectFilter('assigned')}
+                className={`px-4 py-2 rounded-2xl font-display font-extrabold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-4 active:translate-y-0.5 ${
+                  !activeMission && filter === 'assigned'
+                    ? 'bg-indigo-500 border-indigo-700 text-white shadow-sm'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                📌 Өнөөдрийн даалгавар ({dailyAssignment.tables.join(', ')})
+              </button>
+            )}
+
+            {activeMistakeEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleSelectFilter('mistakes')}
+                className={`px-4 py-2 rounded-2xl font-display font-extrabold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-4 active:translate-y-0.5 tabular-nums ${
+                  !activeMission && filter === 'mistakes'
+                    ? 'bg-rose-500 border-rose-700 text-white shadow-sm'
+                    : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
+                }`}
+              >
+                🎯 Хэцүү бодлого ({activeMistakeEntries.length})
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">

@@ -22,21 +22,45 @@ import { ParentReportModal } from './components/ParentReportModal';
 import {
   StudentProgress,
   StarGiftItem,
+  DailyAssignment,
+  MistakeLogItem,
+  AssignmentProgress,
   loadProgress,
   saveProgress,
   resetProgressStorage,
+  calculateDailyStreak,
+  getTodayDateStr,
   DEFAULT_PROGRESS,
 } from './utils/storage';
+import { getAvatarById } from './data/tables';
 import { sound } from './utils/sound';
 
 type AppMode = 'learn' | 'practice' | 'quiz';
+
+interface ClassOverview {
+  dailyAssignment: DailyAssignment | null;
+  classStarGoal: number;
+  classTotalStars: number;
+  totalStudents: number;
+  topStudents: Array<{
+    id: string;
+    name: string;
+    avatarId: string;
+    totalStarsEarned: number;
+    completedCount: number;
+  }>;
+}
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('learn');
   const [practiceTargetTable, setPracticeTargetTable] = useState<number | null>(
     null
   );
+  const [practiceInitialMode, setPracticeInitialMode] = useState<
+    'assigned' | 'mistakes' | null
+  >(null);
   const [progress, setProgress] = useState<StudentProgress>(() => loadProgress());
+  const [classOverview, setClassOverview] = useState<ClassOverview | null>(null);
   const [isBadgesOpen, setIsBadgesOpen] = useState<boolean>(false);
   const [isTeacherOpen, setIsTeacherOpen] = useState<boolean>(false);
   const [isParentOpen, setIsParentOpen] = useState<boolean>(false);
@@ -81,8 +105,24 @@ export default function App() {
     saveProgress(progress);
   }, [progress]);
 
+  const fetchClassOverview = useCallback(async () => {
+    try {
+      const res = await fetch('/api/class/overview');
+      if (res.ok) {
+        const data = (await res.json()) as ClassOverview;
+        setClassOverview(data);
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, []);
+
   const syncToServer = useCallback(
-    async (nextProgress: StudentProgress, activityNote?: string) => {
+    async (
+      nextProgress: StudentProgress,
+      activityNote?: string,
+      recordActiveToday?: boolean
+    ) => {
       if (!nextProgress.studentId || !nextProgress.studentToken) return;
       try {
         const res = await fetch('/api/student/progress', {
@@ -92,9 +132,17 @@ export default function App() {
             studentId: nextProgress.studentId,
             studentToken: nextProgress.studentToken,
             name: nextProgress.studentName,
+            avatarId: nextProgress.avatarId,
             completedTables: nextProgress.completedTables,
             tableCorrectCounts: nextProgress.tableCorrectCounts,
             missionCompletions: nextProgress.missionCompletions,
+            mistakeCounts: nextProgress.mistakeCounts,
+            mistakeHistory: nextProgress.mistakeHistory,
+            taskMistakeCounts: nextProgress.taskMistakeCounts,
+            recentMistakes: nextProgress.recentMistakes,
+            assignmentProgress: nextProgress.assignmentProgress,
+            activeDays: nextProgress.activeDays,
+            recordActiveToday: Boolean(recordActiveToday),
             quizHighScore: nextProgress.quizHighScore,
             quizBestStreak: nextProgress.quizBestStreak,
             quizBestStars: nextProgress.quizBestStars,
@@ -107,7 +155,14 @@ export default function App() {
         });
         if (res.ok) {
           const serverData = (await res.json()) as {
+            avatarId?: string;
             missionCompletions?: Record<string, number>;
+            mistakeCounts?: Record<string, number>;
+            mistakeHistory?: Record<string, number>;
+            taskMistakeCounts?: Record<string, number>;
+            recentMistakes?: MistakeLogItem[];
+            assignmentProgress?: AssignmentProgress | null;
+            activeDays?: string[];
             earnedStars?: number;
             teacherStars?: number;
             parentStars?: number;
@@ -131,9 +186,38 @@ export default function App() {
                 typeof serverData.missionCompletions === 'object'
                   ? { ...curr.missionCompletions, ...serverData.missionCompletions }
                   : curr.missionCompletions;
+              const nextActiveDays = Array.isArray(serverData.activeDays)
+                ? Array.from(
+                    new Set([...curr.activeDays, ...serverData.activeDays])
+                  ).sort()
+                : curr.activeDays;
               return {
                 ...curr,
+                avatarId: serverData.avatarId || curr.avatarId,
                 missionCompletions: nextMissions,
+                mistakeCounts:
+                  serverData.mistakeCounts &&
+                  typeof serverData.mistakeCounts === 'object'
+                    ? serverData.mistakeCounts
+                    : curr.mistakeCounts,
+                mistakeHistory:
+                  serverData.mistakeHistory &&
+                  typeof serverData.mistakeHistory === 'object'
+                    ? serverData.mistakeHistory
+                    : curr.mistakeHistory,
+                taskMistakeCounts:
+                  serverData.taskMistakeCounts &&
+                  typeof serverData.taskMistakeCounts === 'object'
+                    ? serverData.taskMistakeCounts
+                    : curr.taskMistakeCounts,
+                recentMistakes: Array.isArray(serverData.recentMistakes)
+                  ? serverData.recentMistakes
+                  : curr.recentMistakes,
+                assignmentProgress:
+                  serverData.assignmentProgress !== undefined
+                    ? serverData.assignmentProgress
+                    : curr.assignmentProgress,
+                activeDays: nextActiveDays,
                 earnedStars: nextEarned,
                 teacherStars: nextTeacher,
                 parentStars: nextParent,
@@ -142,16 +226,18 @@ export default function App() {
               };
             });
           }
+          fetchClassOverview();
         }
       } catch {
         // Offline / transient errors shouldn't block learning
       }
     },
-    []
+    [fetchClassOverview]
   );
 
-  // Refresh server-awarded stars on initial load if logged in
+  // Refresh class overview & server-awarded stars on initial load
   useEffect(() => {
+    fetchClassOverview();
     if (progress.studentId && progress.studentToken) {
       syncToServer(progress);
     }
@@ -166,9 +252,16 @@ export default function App() {
     studentLogin?: string | null;
     hasStudentPassword?: boolean;
     progress?: {
+      avatarId?: string;
       completedTables: number[];
       tableCorrectCounts: Record<number, number>;
       missionCompletions?: Record<string, number>;
+      mistakeCounts?: Record<string, number>;
+      mistakeHistory?: Record<string, number>;
+      taskMistakeCounts?: Record<string, number>;
+      recentMistakes?: MistakeLogItem[];
+      assignmentProgress?: AssignmentProgress | null;
+      activeDays?: string[];
       quizHighScore: number;
       quizBestStreak: number;
       quizBestStars: number;
@@ -200,9 +293,18 @@ export default function App() {
       studentCode: data.studentCode || '',
       studentLogin: data.studentLogin || '',
       hasStudentPassword: Boolean(data.hasStudentPassword),
+      avatarId: serverProg?.avatarId || 'owl',
       completedTables: serverProg?.completedTables || [],
       tableCorrectCounts: serverProg?.tableCorrectCounts || {},
       missionCompletions: serverProg?.missionCompletions || {},
+      mistakeCounts: serverProg?.mistakeCounts || {},
+      mistakeHistory: serverProg?.mistakeHistory || {},
+      taskMistakeCounts: serverProg?.taskMistakeCounts || {},
+      recentMistakes: Array.isArray(serverProg?.recentMistakes)
+        ? serverProg.recentMistakes
+        : [],
+      assignmentProgress: serverProg?.assignmentProgress || null,
+      activeDays: serverProg?.activeDays || [],
       quizHighScore: serverProg?.quizHighScore || 0,
       quizBestStreak: serverProg?.quizBestStreak || 0,
       quizBestStars: serverProg?.quizBestStars || 0,
@@ -223,6 +325,7 @@ export default function App() {
     setSetupMessage(null);
     setSyncNotice('Сайн уу! Чиний бүх явц багш болон эцэг эхэд харагдана.');
     window.setTimeout(() => setSyncNotice(''), 3500);
+    fetchClassOverview();
   };
 
   const handleStudentPasswordLogin = async (e: React.FormEvent) => {
@@ -491,14 +594,26 @@ export default function App() {
     sound.playPop();
     if (nextMode !== 'practice') {
       setPracticeTargetTable(null);
+      setPracticeInitialMode(null);
     }
     setMode(nextMode);
   };
 
   const handleJumpToPracticeTable = useCallback((tableNum: number) => {
     setPracticeTargetTable(tableNum);
+    setPracticeInitialMode(null);
     setMode('practice');
   }, []);
+
+  const handleStartPracticeSpecial = useCallback(
+    (specialMode: 'assigned' | 'mistakes') => {
+      sound.playPop();
+      setPracticeTargetTable(null);
+      setPracticeInitialMode(specialMode);
+      setMode('practice');
+    },
+    []
+  );
 
   const handleToggleCompleteTable = useCallback(
     (tableNum: number) => {
@@ -524,11 +639,112 @@ export default function App() {
   );
 
   const handleRecordPracticeAnswer = useCallback(
-    (tableNum: number, isCorrect: boolean): boolean => {
-      if (!isCorrect) return false;
-
+    (
+      tableNum: number,
+      multiplier: number,
+      isCorrect: boolean,
+      detail?: {
+        wrongGiven?: string;
+        expectedAnswer?: string;
+        isAssignedPractice?: boolean;
+        taskKey?: string;
+        taskLabel?: string;
+      }
+    ): boolean => {
       let newlyMastered = false;
+      const factKey = `${tableNum}x${multiplier}`;
+      const today = getTodayDateStr();
+      const activeAssign = classOverview?.dailyAssignment;
+      const matchesAssignment = Boolean(
+        activeAssign &&
+          activeAssign.tables.length > 0 &&
+          (detail?.isAssignedPractice || activeAssign.tables.includes(tableNum))
+      );
+
       setProgress((prev) => {
+        const nextDays = prev.activeDays.includes(today)
+          ? prev.activeDays
+          : [...prev.activeDays, today].slice(-60);
+
+        let nextAssignProg = prev.assignmentProgress;
+        let justCompletedAssignment = false;
+        if (matchesAssignment && activeAssign) {
+          const isSameAssign =
+            nextAssignProg?.assignmentUpdatedAt === activeAssign.updatedAt;
+          const prevCorrect = isSameAssign ? nextAssignProg!.correctCount : 0;
+          const prevWrong = isSameAssign ? nextAssignProg!.wrongCount : 0;
+          const prevSolved = isSameAssign
+            ? { ...nextAssignProg!.tablesSolved }
+            : {};
+          const targetGoal = Math.max(5, activeAssign.tables.length * 5);
+
+          if (isCorrect) {
+            const nextCorrect = prevCorrect + 1;
+            prevSolved[String(tableNum)] =
+              (prevSolved[String(tableNum)] || 0) + 1;
+            if (prevCorrect < targetGoal && nextCorrect >= targetGoal) {
+              justCompletedAssignment = true;
+            }
+            nextAssignProg = {
+              assignmentUpdatedAt: activeAssign.updatedAt,
+              correctCount: nextCorrect,
+              wrongCount: prevWrong,
+              tablesSolved: prevSolved,
+            };
+          } else {
+            nextAssignProg = {
+              assignmentUpdatedAt: activeAssign.updatedAt,
+              correctCount: prevCorrect,
+              wrongCount: prevWrong + 1,
+              tablesSolved: prevSolved,
+            };
+          }
+        }
+
+        if (!isCorrect) {
+          const nextMistakes = {
+            ...prev.mistakeCounts,
+            [factKey]: Math.min((prev.mistakeCounts[factKey] || 0) + 1, 50),
+          };
+          const nextHistory = {
+            ...prev.mistakeHistory,
+            [factKey]: Math.min((prev.mistakeHistory[factKey] || 0) + 1, 500),
+          };
+          const tKey = detail?.taskKey || `table:${tableNum}`;
+          const tLabel =
+            detail?.taskLabel || `${tableNum}-ийн хүрдний дасгал`;
+          const nextTaskMistakes = {
+            ...prev.taskMistakeCounts,
+            [tKey]: Math.min((prev.taskMistakeCounts[tKey] || 0) + 1, 5000),
+          };
+          const logEntry: MistakeLogItem = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            fact: factKey,
+            expected: detail?.expectedAnswer || String(tableNum * multiplier),
+            given: detail?.wrongGiven || '?',
+            mode: 'practice',
+            taskKey: tKey,
+            taskLabel: tLabel,
+            timestamp: new Date().toISOString(),
+          };
+          const nextRecent = [logEntry, ...prev.recentMistakes].slice(0, 25);
+          const nextState: StudentProgress = {
+            ...prev,
+            mistakeCounts: nextMistakes,
+            mistakeHistory: nextHistory,
+            taskMistakeCounts: nextTaskMistakes,
+            recentMistakes: nextRecent,
+            assignmentProgress: nextAssignProg,
+            activeDays: nextDays,
+          };
+          syncToServer(
+            nextState,
+            `${tLabel}: ${tableNum}×${multiplier} дээр алдлаа (хариулт: ${logEntry.given})`,
+            true
+          );
+          return nextState;
+        }
+
         const currentCount = prev.tableCorrectCounts[tableNum] || 0;
         const nextCount = currentCount + 1;
         const alreadyCompleted = prev.completedTables.includes(tableNum);
@@ -538,6 +754,14 @@ export default function App() {
           newlyMastered = true;
         }
 
+        const nextMistakes = { ...prev.mistakeCounts };
+        if ((nextMistakes[factKey] || 0) > 0) {
+          nextMistakes[factKey] = nextMistakes[factKey] - 1;
+          if (nextMistakes[factKey] <= 0) {
+            delete nextMistakes[factKey];
+          }
+        }
+
         const nextState: StudentProgress = {
           ...prev,
           totalCorrectAnswers: prev.totalCorrectAnswers + 1,
@@ -545,26 +769,101 @@ export default function App() {
             ...prev.tableCorrectCounts,
             [tableNum]: nextCount,
           },
+          mistakeCounts: nextMistakes,
+          assignmentProgress: nextAssignProg,
+          activeDays: nextDays,
           completedTables: shouldComplete
             ? [...prev.completedTables, tableNum].sort((a, b) => a - b)
             : prev.completedTables,
         };
 
-        const note = shouldComplete
+        const note = justCompletedAssignment
+          ? `Багшийн өдрийн даалгаврыг гүйцэтгэж дууслаа ✅`
+          : shouldComplete
           ? `${tableNum}-ийн хүрдийг дасгалаар бүрэн эзэмшлээ 🏅`
           : `${tableNum}-ийн хүрдний дасгал зөв бодлоо`;
-        syncToServer(nextState, note);
+        syncToServer(nextState, note, true);
         return nextState;
       });
 
       return newlyMastered;
     },
+    [syncToServer, classOverview?.dailyAssignment]
+  );
+
+  const handleRecordQuizMistake = useCallback(
+    (a: number, b: number, given?: number, expected?: number) => {
+      const factKey = `${a}x${b}`;
+      const today = getTodayDateStr();
+      setProgress((prev) => {
+        const nextDays = prev.activeDays.includes(today)
+          ? prev.activeDays
+          : [...prev.activeDays, today].slice(-60);
+        const logEntry: MistakeLogItem = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          fact: factKey,
+          expected: String(expected ?? a * b),
+          given: given !== undefined ? String(given) : '?',
+          mode: 'quiz',
+          taskKey: 'quiz',
+          taskLabel: '⚡ Хурдны тэмцээн',
+          timestamp: new Date().toISOString(),
+        };
+        const nextState: StudentProgress = {
+          ...prev,
+          mistakeCounts: {
+            ...prev.mistakeCounts,
+            [factKey]: Math.min((prev.mistakeCounts[factKey] || 0) + 1, 50),
+          },
+          mistakeHistory: {
+            ...prev.mistakeHistory,
+            [factKey]: Math.min((prev.mistakeHistory[factKey] || 0) + 1, 500),
+          },
+          taskMistakeCounts: {
+            ...prev.taskMistakeCounts,
+            quiz: Math.min((prev.taskMistakeCounts.quiz || 0) + 1, 5000),
+          },
+          recentMistakes: [logEntry, ...prev.recentMistakes].slice(0, 25),
+          activeDays: nextDays,
+        };
+        syncToServer(nextState, '', true);
+        return nextState;
+      });
+    },
     [syncToServer]
   );
+
+  const handleSelectAvatar = useCallback(
+    (avatarId: string) => {
+      setProgress((prev) => {
+        const nextState: StudentProgress = {
+          ...prev,
+          avatarId,
+        };
+        syncToServer(nextState);
+        return nextState;
+      });
+    },
+    [syncToServer]
+  );
+
+  const handleDismissGifts = useCallback(() => {
+    sound.playPop();
+    setProgress((prev) => ({
+      ...prev,
+      seenGiftIds: Array.from(
+        new Set([
+          ...prev.seenGiftIds,
+          ...prev.starGifts.map((g) => g.id),
+        ])
+      ).slice(-40),
+    }));
+  }, []);
 
   const handleEarnStars = useCallback(
     (stars: number, reason: string, completedMissionId?: string) => {
       if (stars <= 0) return;
+      const today = getTodayDateStr();
       setProgress((prev) => {
         const nextEarned = prev.earnedStars + stars;
         const nextMissions = completedMissionId
@@ -574,13 +873,17 @@ export default function App() {
                 (prev.missionCompletions[completedMissionId] || 0) + 1,
             }
           : prev.missionCompletions;
+        const nextDays = prev.activeDays.includes(today)
+          ? prev.activeDays
+          : [...prev.activeDays, today].slice(-60);
         const nextState: StudentProgress = {
           ...prev,
           missionCompletions: nextMissions,
+          activeDays: nextDays,
           earnedStars: nextEarned,
           totalStarsEarned: nextEarned + prev.teacherStars + prev.parentStars,
         };
-        syncToServer(nextState, reason);
+        syncToServer(nextState, reason, true);
         return nextState;
       });
     },
@@ -595,11 +898,15 @@ export default function App() {
       correctCount: number;
     }): boolean => {
       let brokeRecord = false;
+      const today = getTodayDateStr();
       setProgress((prev) => {
         if (result.score > prev.quizHighScore) {
           brokeRecord = true;
         }
         const nextEarned = prev.earnedStars + result.stars;
+        const nextDays = prev.activeDays.includes(today)
+          ? prev.activeDays
+          : [...prev.activeDays, today].slice(-60);
         const nextState: StudentProgress = {
           ...prev,
           quizHighScore: Math.max(prev.quizHighScore, result.score),
@@ -609,9 +916,10 @@ export default function App() {
           earnedStars: nextEarned,
           totalStarsEarned: nextEarned + prev.teacherStars + prev.parentStars,
           gamesPlayed: prev.gamesPlayed + 1,
+          activeDays: nextDays,
         };
         const note = `Хурдны тэмцээнд ${result.score} оноо (${result.stars} ⭐) авлаа`;
-        syncToServer(nextState, note);
+        syncToServer(nextState, note, true);
         return nextState;
       });
       return brokeRecord;
@@ -922,7 +1230,7 @@ export default function App() {
                 <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 border-2 border-emerald-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 text-sm text-emerald-950">
                     <span className="text-xl" aria-hidden="true">
-                      🦉
+                      {getAvatarById(progress.avatarId).emoji}
                     </span>
                     <UserCheck className="w-4 h-4 text-emerald-600 shrink-0 hidden sm:block" />
                     <span>
@@ -932,6 +1240,11 @@ export default function App() {
                       </strong>
                       !
                     </span>
+                    {calculateDailyStreak(progress.activeDays) > 0 && (
+                      <span className="text-xs font-extrabold text-orange-600 tabular-nums">
+                        · 🔥 {calculateDailyStreak(progress.activeDays)} өдөр
+                      </span>
+                    )}
                     {progress.studentLogin ? (
                       <span className="text-xs font-semibold text-emerald-800">
                         · {progress.studentLogin}
@@ -1111,7 +1424,161 @@ export default function App() {
       </header>
 
       {/* Main Content Workspace */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+        {/* Unseen Teacher / Parent Star Gift Celebration Banner */}
+        {(() => {
+          const unseen = progress.starGifts.filter(
+            (g) => !progress.seenGiftIds.includes(g.id)
+          );
+          if (unseen.length === 0) return null;
+          const latest = unseen[0];
+          const extraCount = unseen.length - 1;
+          return (
+            <div className="bg-gradient-to-r from-amber-100 via-yellow-50 to-rose-50 border-2 border-amber-300 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs animate-pop">
+              <div className="flex items-center gap-2.5 text-sm font-bold text-amber-950">
+                <span className="text-xl" aria-hidden="true">
+                  🎁
+                </span>
+                <span>
+                  {latest.fromRole === 'teacher' ? '👩‍🏫 Багш' : '👨‍👩‍👧 Эцэг эх'}{' '}
+                  чамд <strong className="text-amber-700">+{latest.stars} ⭐</strong>{' '}
+                  бэлэглэлээ: “{latest.note}”
+                  {extraCount > 0 ? ` (мөн +${extraCount} урамшуулал)` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissGifts}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-400 border-b-2 border-amber-600 text-slate-950 font-display font-extrabold text-xs hover:bg-amber-300 cursor-pointer shrink-0"
+              >
+                Баярлалаа ⭐
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Daily Assignment, Tricky Facts & Class Star Goal Strip */}
+        {((classOverview?.dailyAssignment &&
+          classOverview.dailyAssignment.tables.length > 0) ||
+          Object.values(progress.mistakeCounts).some((c) => c > 0) ||
+          (classOverview && classOverview.classTotalStars > 0)) && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            {/* Daily Homework & Mistake Quick Launch */}
+            <div className="lg:col-span-7 bg-white/95 border-2 border-sky-100 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                {classOverview?.dailyAssignment &&
+                classOverview.dailyAssignment.tables.length > 0 ? (
+                  <>
+                    <div className="text-xs font-extrabold text-indigo-700">
+                      📌 Өнөөдрийн багшийн даалгавар
+                    </div>
+                    <div className="font-display font-black text-sm sm:text-base text-slate-900">
+                      {classOverview.dailyAssignment.title}
+                    </div>
+                    {(() => {
+                      const assign = classOverview.dailyAssignment!;
+                      const goal = Math.max(5, assign.tables.length * 5);
+                      const matched =
+                        progress.assignmentProgress?.assignmentUpdatedAt ===
+                        assign.updatedAt;
+                      const doneCount = matched
+                        ? progress.assignmentProgress!.correctCount
+                        : 0;
+                      const isDone = doneCount >= goal;
+                      return (
+                        <div
+                          className={`text-xs font-bold tabular-nums ${
+                            isDone ? 'text-emerald-700' : 'text-slate-600'
+                          }`}
+                        >
+                          {isDone
+                            ? `✅ Гүйцэтгэсэн (${doneCount}/${goal} бодлого)`
+                            : `Явц: ${doneCount}/${goal} зөв бодлого`}
+                        </div>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-xs font-extrabold text-rose-700">
+                      🎯 Алдсан бодлогоо сэргээн давтах
+                    </div>
+                    <div className="font-display font-black text-sm sm:text-base text-slate-900">
+                      Хэцүү байсан үржвэрүүдээ хамтдаа бэхжүүлээрэй!
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {classOverview?.dailyAssignment &&
+                  classOverview.dailyAssignment.tables.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartPracticeSpecial('assigned')}
+                      className="px-3.5 py-2 rounded-xl bg-indigo-500 border-b-[3px] border-indigo-700 text-white font-display font-extrabold text-xs sm:text-sm hover:bg-indigo-600 cursor-pointer whitespace-nowrap"
+                    >
+                      Даалгавар хийх →
+                    </button>
+                  )}
+                {Object.values(progress.mistakeCounts).filter((c) => c > 0)
+                  .length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartPracticeSpecial('mistakes')}
+                    className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 border-b-[3px] text-rose-800 font-display font-extrabold text-xs sm:text-sm hover:bg-rose-100 cursor-pointer whitespace-nowrap tabular-nums"
+                  >
+                    🎯 Хэцүү бодлого (
+                    {
+                      Object.values(progress.mistakeCounts).filter((c) => c > 0)
+                        .length
+                    }
+                    )
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Class Cooperative Star Goal & Top Collectors */}
+            {classOverview && (
+              <div className="lg:col-span-5 bg-amber-50/75 border-2 border-amber-200 rounded-2xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-amber-950 tabular-nums">
+                  <span>🏆 Ангийн хамтын зорилго</span>
+                  <span>
+                    {classOverview.classTotalStars}/{classOverview.classStarGoal} ⭐
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-white border border-amber-200 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 origin-left transition-transform duration-300"
+                    style={{
+                      transform: `scaleX(${Math.min(
+                        1,
+                        classOverview.classTotalStars /
+                          Math.max(1, classOverview.classStarGoal)
+                      )})`,
+                    }}
+                  />
+                </div>
+                {classOverview.topStudents.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-700 pt-0.5">
+                    <span className="text-amber-800">Тэргүүлэгчид:</span>
+                    {classOverview.topStudents.slice(0, 3).map((top, idx) => (
+                      <span
+                        key={top.id}
+                        className="bg-white/90 border border-amber-200 rounded-lg px-2 py-0.5 tabular-nums"
+                      >
+                        {idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}{' '}
+                        {getAvatarById(top.avatarId).emoji} {top.name} ({top.totalStarsEarned}⭐)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         {mode === 'learn' && (
           <LearnMode
             completedTables={progress.completedTables}
@@ -1122,11 +1589,14 @@ export default function App() {
 
         {mode === 'practice' && (
           <PracticeMode
-            key={`practice-${practiceTargetTable ?? 'default'}`}
+            key={`practice-${practiceTargetTable ?? practiceInitialMode ?? 'default'}`}
             initialTable={practiceTargetTable}
+            initialMode={practiceInitialMode}
             completedTables={progress.completedTables}
             tableCorrectCounts={progress.tableCorrectCounts}
             missionCompletions={progress.missionCompletions}
+            mistakeCounts={progress.mistakeCounts}
+            dailyAssignment={classOverview?.dailyAssignment ?? null}
             totalStarsEarned={progress.totalStarsEarned}
             onRecordAnswer={handleRecordPracticeAnswer}
             onEarnStars={handleEarnStars}
@@ -1138,6 +1608,7 @@ export default function App() {
             highScore={progress.quizHighScore}
             bestStreak={progress.quizBestStreak}
             onFinishQuiz={handleFinishQuiz}
+            onRecordMistake={handleRecordQuizMistake}
           />
         )}
       </main>
@@ -1152,6 +1623,7 @@ export default function App() {
         isOpen={isBadgesOpen}
         onClose={() => setIsBadgesOpen(false)}
         progress={progress}
+        onSelectAvatar={handleSelectAvatar}
         onResetProgress={handleResetProgress}
       />
 
@@ -1161,6 +1633,7 @@ export default function App() {
         onClose={() => setIsTeacherOpen(false)}
         teacherToken={teacherToken}
         onSetTeacherToken={setTeacherToken}
+        onRosterUpdated={fetchClassOverview}
       />
 
       {/* Parent Progress Report Modal */}
