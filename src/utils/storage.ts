@@ -39,6 +39,7 @@ export interface StudentProgress {
   hasStudentPassword: boolean;
   avatarId: string;
   completedTables: number[];
+  verifiedTables: number[];
   tableCorrectCounts: Record<number, number>;
   missionCompletions: Record<string, number>;
   mistakeCounts: Record<string, number>;
@@ -73,6 +74,7 @@ export const DEFAULT_PROGRESS: StudentProgress = {
   hasStudentPassword: false,
   avatarId: 'owl',
   completedTables: [],
+  verifiedTables: [],
   tableCorrectCounts: {},
   missionCompletions: {},
   mistakeCounts: {},
@@ -198,6 +200,9 @@ export function loadProgress(): StudentProgress {
       avatarId: typeof parsed.avatarId === 'string' ? parsed.avatarId : 'owl',
       completedTables: Array.isArray(parsed.completedTables)
         ? parsed.completedTables
+        : [],
+      verifiedTables: Array.isArray(parsed.verifiedTables)
+        ? parsed.verifiedTables
         : [],
       tableCorrectCounts:
         parsed.tableCorrectCounts && typeof parsed.tableCorrectCounts === 'object'

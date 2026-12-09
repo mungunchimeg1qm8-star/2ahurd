@@ -160,6 +160,7 @@ interface StudentRecord {
   tokenHash: string;
   avatarId: string;
   completedTables: number[];
+  verifiedTables: number[];
   tableCorrectCounts: Record<string, number>;
   missionCompletions: Record<string, number>;
   mistakeCounts: Record<string, number>;
@@ -302,6 +303,7 @@ function normalizeStore(parsed: Partial<ClassroomStore>): {
       student.parentPasswordHash = null;
     }
     student.avatarId = sanitizeAvatarId(student.avatarId);
+    student.verifiedTables = sanitizeCompletedTables(student.verifiedTables);
     if (typeof student.teacherStars !== 'number') {
       student.teacherStars = 0;
     }
@@ -578,6 +580,8 @@ const VALID_MISSION_IDS = [
   'mid-bee',
   'rocket-hard',
   'compare-quest',
+  'word-quest',
+  'division-quest',
 ] as const;
 
 function sanitizeMissionCompletions(raw: unknown): Record<string, number> {
@@ -630,7 +634,10 @@ function sanitizeTaskMistakeCounts(raw: unknown): Record<string, number> {
       key === 'assigned' ||
       key === 'quiz' ||
       key === 'word' ||
-      /^mission:(easy-warmup|mid-bee|rocket-hard|compare-quest)$/.test(key) ||
+      key === 'division' ||
+      /^mission:(easy-warmup|mid-bee|rocket-hard|compare-quest|word-quest|division-quest)$/.test(
+        key
+      ) ||
       /^table:(10|[1-9])$/.test(key);
     if (!validKey) continue;
     if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
@@ -758,6 +765,7 @@ function toTeacherStudentSummary(record: StudentRecord) {
     hasParentPassword: Boolean(record.parentPasswordHash),
     avatarId: record.avatarId || 'owl',
     completedTables: record.completedTables,
+    verifiedTables: record.verifiedTables || [],
     tableCorrectCounts: record.tableCorrectCounts,
     missionCompletions: record.missionCompletions || {},
     mistakeCounts: record.mistakeCounts || {},
@@ -792,6 +800,7 @@ function toParentReport(record: StudentRecord, store?: ClassroomStore) {
     parentLogin: record.parentLogin,
     hasParentPassword: Boolean(record.parentPasswordHash),
     completedTables: record.completedTables,
+    verifiedTables: record.verifiedTables || [],
     tableCorrectCounts: record.tableCorrectCounts,
     missionCompletions: record.missionCompletions || {},
     mistakeCounts: record.mistakeCounts || {},
@@ -947,6 +956,7 @@ async function createApp() {
         progress: {
           avatarId: student.avatarId || 'owl',
           completedTables: student.completedTables,
+          verifiedTables: student.verifiedTables || [],
           tableCorrectCounts: student.tableCorrectCounts,
           missionCompletions: student.missionCompletions || {},
           mistakeCounts: student.mistakeCounts || {},
@@ -1035,6 +1045,7 @@ async function createApp() {
         tokenHash: hashToken(studentToken),
         avatarId: 'owl',
         completedTables: [],
+        verifiedTables: [],
         tableCorrectCounts: {},
         missionCompletions: {},
         mistakeCounts: {},
@@ -1173,6 +1184,7 @@ async function createApp() {
       }
 
       const completedTables = sanitizeCompletedTables(req.body?.completedTables);
+      const verifiedTables = sanitizeCompletedTables(req.body?.verifiedTables);
       const tableCorrectCounts = sanitizeTableCounts(req.body?.tableCorrectCounts);
       const incomingMissions = sanitizeMissionCompletions(
         req.body?.missionCompletions
@@ -1308,6 +1320,9 @@ async function createApp() {
 
       student.activeDays = Array.from(daySet).sort().slice(-60);
       student.completedTables = completedTables;
+      student.verifiedTables = Array.from(
+        new Set([...(student.verifiedTables || []), ...verifiedTables])
+      ).sort((a, b) => a - b);
       student.tableCorrectCounts = tableCorrectCounts;
       student.missionCompletions = mergedMissions;
       student.quizHighScore = Math.max(student.quizHighScore, quizHighScore);
@@ -1340,6 +1355,7 @@ async function createApp() {
         ok: true,
         updatedAt: now,
         avatarId: student.avatarId || 'owl',
+        verifiedTables: student.verifiedTables || [],
         missionCompletions: student.missionCompletions,
         mistakeCounts: student.mistakeCounts || {},
         mistakeHistory: student.mistakeHistory || {},
@@ -1839,6 +1855,7 @@ async function createApp() {
             tokenHash: hashToken(initialToken),
             avatarId: 'owl',
             completedTables: [],
+            verifiedTables: [],
             tableCorrectCounts: {},
             missionCompletions: {},
             mistakeCounts: {},

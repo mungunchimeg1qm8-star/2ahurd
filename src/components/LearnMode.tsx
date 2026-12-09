@@ -12,36 +12,101 @@ import {
   ArrowRight,
   Pencil,
   Compass,
+  Map,
+  GraduationCap,
+  Volume2,
+  Square,
 } from 'lucide-react';
 import { ALL_TABLES, TABLE_THEMES } from '../data/tables';
 import { sound } from '../utils/sound';
+import {
+  buildMongolianChantPhrase,
+  speakMongolianText,
+  stopSpeaking,
+} from '../utils/speech';
+import { AdventureMap } from './AdventureMap';
 
 interface LearnModeProps {
   completedTables: number[];
+  verifiedTables: number[];
+  muted: boolean;
   onToggleCompleteTable: (tableNum: number) => void;
   onPracticeTable: (tableNum: number) => void;
+  onStartTableExam: (tableNum: number) => void;
 }
 
-type LearnSubView = 'hub' | 'single' | 'all1to10' | 'matrix';
+type LearnSubView = 'hub' | 'single' | 'all1to10' | 'matrix' | 'adventure';
 
 export const LearnMode: React.FC<LearnModeProps> = ({
   completedTables,
+  verifiedTables,
+  muted,
   onToggleCompleteTable,
   onPracticeTable,
+  onStartTableExam,
 }) => {
   const [subView, setSubView] = useState<LearnSubView>('hub');
   const [selectedTable, setSelectedTable] = useState<number>(2);
   const [selectedMultiplier, setSelectedMultiplier] = useState<number>(2);
   const [hideAnswers, setHideAnswers] = useState<boolean>(false);
   const [peekedCells, setPeekedCells] = useState<Record<string, boolean>>({});
+  const [isChanting, setIsChanting] = useState<boolean>(false);
+  const chantTimerRef = React.useRef<number | null>(null);
+
+  const stopChant = React.useCallback(() => {
+    if (chantTimerRef.current) {
+      window.clearTimeout(chantTimerRef.current);
+      chantTimerRef.current = null;
+    }
+    stopSpeaking();
+    setIsChanting(false);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (chantTimerRef.current) {
+        window.clearTimeout(chantTimerRef.current);
+      }
+      stopSpeaking();
+    };
+  }, []);
 
   const theme = TABLE_THEMES[selectedTable];
   const isCompleted = completedTables.includes(selectedTable);
+  const isVerified = verifiedTables.includes(selectedTable);
   const product = selectedTable * selectedMultiplier;
   const activeKey = `${selectedTable}x${selectedMultiplier}`;
   const isCurrentVisible = !hideAnswers || Boolean(peekedCells[activeKey]);
+  const chantPhrase = buildMongolianChantPhrase(selectedTable, selectedMultiplier);
+
+  const runChantStep = (tableNum: number, stepMult: number) => {
+    setSelectedTable(tableNum);
+    setSelectedMultiplier(stepMult);
+    sound.playChantNote(stepMult - 1);
+    const phrase = buildMongolianChantPhrase(tableNum, stepMult);
+    speakMongolianText(phrase, muted);
+    if (stepMult < 10) {
+      chantTimerRef.current = window.setTimeout(() => {
+        runChantStep(tableNum, stepMult + 1);
+      }, 1350);
+    } else {
+      chantTimerRef.current = window.setTimeout(() => {
+        setIsChanting(false);
+      }, 1200);
+    }
+  };
+
+  const handleToggleChant = () => {
+    if (isChanting) {
+      stopChant();
+      return;
+    }
+    setIsChanting(true);
+    runChantStep(selectedTable, 1);
+  };
 
   const handleEnterTable = (num: number) => {
+    stopChant();
     sound.playPop();
     setSelectedTable(num);
     setSelectedMultiplier(2);
@@ -50,14 +115,18 @@ export const LearnMode: React.FC<LearnModeProps> = ({
   };
 
   const handleSelectSubView = (nextView: LearnSubView) => {
+    stopChant();
     sound.playPop();
     setSubView(nextView);
   };
 
   const handleCellSelect = (tableNum: number, multiplier: number) => {
-    sound.playPop();
+    stopChant();
+    sound.playChantNote(multiplier - 1);
     setSelectedTable(tableNum);
     setSelectedMultiplier(multiplier);
+    const phrase = buildMongolianChantPhrase(tableNum, multiplier);
+    speakMongolianText(phrase, muted);
     const key = `${tableNum}x${multiplier}`;
     if (hideAnswers) {
       setPeekedCells((prev) => ({
@@ -68,12 +137,14 @@ export const LearnMode: React.FC<LearnModeProps> = ({
   };
 
   const handleToggleHideAnswers = () => {
+    stopChant();
     sound.playPop();
     setHideAnswers((prev) => !prev);
     setPeekedCells({});
   };
 
   const handleStepMultiplier = (delta: number) => {
+    stopChant();
     sound.playPop();
     setSelectedMultiplier((prev) => {
       const next = prev + delta;
@@ -127,6 +198,19 @@ export const LearnMode: React.FC<LearnModeProps> = ({
               <Grid3X3 className="w-4 h-4 shrink-0" />
               <span>Хүрдний хүснэгт</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectSubView('adventure')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl font-display font-extrabold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-4 active:translate-y-0.5 ${
+                subView === 'adventure'
+                  ? 'bg-indigo-500 border-indigo-700 text-white shadow-sm'
+                  : 'bg-indigo-50 border-indigo-200 text-indigo-900 hover:bg-indigo-100'
+              }`}
+            >
+              <Map className="w-4 h-4 shrink-0" />
+              <span>10 өртөөт аялал</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3">
@@ -135,9 +219,14 @@ export const LearnMode: React.FC<LearnModeProps> = ({
               <strong className="text-emerald-600 font-extrabold">
                 {completedTables.length}/10 ⭐
               </strong>
+              {verifiedTables.length > 0 && (
+                <span className="ml-2 text-indigo-700 font-extrabold">
+                  · 🎓 {verifiedTables.length}/10
+                </span>
+              )}
             </span>
 
-            {subView !== 'hub' && (
+            {subView !== 'hub' && subView !== 'adventure' && (
               <button
                 type="button"
                 onClick={handleToggleHideAnswers}
@@ -188,12 +277,19 @@ export const LearnMode: React.FC<LearnModeProps> = ({
                   onClick={() => handleEnterTable(num)}
                   className={`group relative rounded-3xl border-2 border-b-[6px] ${t.cardBg} ${t.cardBorder} p-4 sm:p-5 text-center transition-all duration-150 hover:-translate-y-1 hover:shadow-lg active:translate-y-0.5 cursor-pointer flex flex-col items-center justify-between min-h-[176px]`}
                 >
-                  {/* Completion Star */}
+                  {/* Completion Star & Exam Verified */}
                   <div className="w-full flex items-center justify-between">
                     <span className="text-xs font-display font-bold text-slate-500">
                       {t.themeTitle}
                     </span>
-                    {isDone ? (
+                    {verifiedTables.includes(num) ? (
+                      <span
+                        className="text-base leading-none"
+                        title="10/10 Шалгалт тэнцсэн"
+                      >
+                        🎓
+                      </span>
+                    ) : isDone ? (
                       <span
                         className="text-base leading-none"
                         title="Цээжилсэн"
@@ -221,12 +317,20 @@ export const LearnMode: React.FC<LearnModeProps> = ({
                   {/* Enter CTA Label */}
                   <div
                     className={`w-full py-1.5 px-3 rounded-xl font-display font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1 transition-colors ${
-                      isDone
+                      verifiedTables.includes(num)
+                        ? 'bg-indigo-600 text-white'
+                        : isDone
                         ? 'bg-emerald-500 text-white'
                         : 'bg-white/90 text-slate-800 group-hover:bg-white'
                     }`}
                   >
-                    <span>{isDone ? 'Цээжилсэн!' : `${num}-ийн хүрд`}</span>
+                    <span>
+                      {verifiedTables.includes(num)
+                        ? 'Шалгалт тэнцсэн!'
+                        : isDone
+                        ? 'Цээжилсэн!'
+                        : `${num}-ийн хүрд`}
+                    </span>
                     <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
                   </div>
                 </button>
@@ -234,6 +338,17 @@ export const LearnMode: React.FC<LearnModeProps> = ({
             })}
           </div>
         </section>
+      )}
+
+      {/* VIEW 0.5: 10-STATION ADVENTURE MAP */}
+      {subView === 'adventure' && (
+        <AdventureMap
+          completedTables={completedTables}
+          verifiedTables={verifiedTables}
+          onOpenTable={(num) => handleEnterTable(num)}
+          onPracticeTable={(num) => onPracticeTable(num)}
+          onStartExam={(num) => onStartTableExam(num)}
+        />
       )}
 
       {/* VIEW 1: INSIDE A SELECTED TABLE ROOM (1-10) */}
@@ -301,11 +416,50 @@ export const LearnMode: React.FC<LearnModeProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={handleToggleChant}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-display font-extrabold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] active:translate-y-0.5 ${
+                      isChanting
+                        ? 'bg-rose-500 border-rose-700 text-white hover:bg-rose-600'
+                        : 'bg-white/95 border-slate-200 text-slate-800 hover:bg-white'
+                    }`}
+                  >
+                    {isChanting ? (
+                      <>
+                        <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                        <span>Уншлага зогсоох</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-4 h-4 text-sky-600 shrink-0" />
+                        <span>Хэмнэлээр сонсох</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopChant();
+                      sound.playPop();
+                      onStartTableExam(selectedTable);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-display font-extrabold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] active:translate-y-0.5 ${
+                      isVerified
+                        ? 'bg-indigo-700 border-indigo-900 text-white hover:bg-indigo-600'
+                        : 'bg-indigo-500 border-indigo-700 text-white hover:bg-indigo-600'
+                    }`}
+                  >
+                    <GraduationCap className="w-4 h-4 shrink-0" />
+                    <span>{isVerified ? '10/10 Тэнцсэн 🎓' : '10/10 Шалгалт'}</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => {
                       sound.playPop();
                       onToggleCompleteTable(selectedTable);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] active:translate-y-0.5 ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-display font-extrabold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] active:translate-y-0.5 ${
                       isCompleted
                         ? 'bg-emerald-600 border-emerald-800 text-white hover:bg-emerald-500'
                         : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
@@ -318,10 +472,11 @@ export const LearnMode: React.FC<LearnModeProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      stopChant();
                       sound.playPop();
                       onPracticeTable(selectedTable);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-300 border-b-[3px] border-amber-500 text-slate-900 hover:bg-amber-200 font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-300 border-b-[3px] border-amber-500 text-slate-900 hover:bg-amber-200 font-display font-extrabold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
                   >
                     <Pencil className="w-4 h-4 shrink-0" />
                     <span>Дасгал хийх</span>
@@ -403,14 +558,19 @@ export const LearnMode: React.FC<LearnModeProps> = ({
                   </div>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-4 mb-4 text-center shadow-xs">
+                <div className="bg-white rounded-2xl border border-slate-200/80 p-4 mb-4 text-center shadow-xs space-y-1.5">
                   <div className="font-display text-3xl sm:text-4xl font-black text-slate-900 tabular-nums">
                     {selectedTable} × {selectedMultiplier} ={' '}
                     <span className={isCurrentVisible ? theme.textAccent : 'text-amber-600'}>
                       {isCurrentVisible ? product : '?'}
                     </span>
                   </div>
-                  <p className="text-sm sm:text-base font-medium text-slate-600 mt-1.5">
+                  {isCurrentVisible && (
+                    <div className="font-display text-sm sm:text-base font-extrabold text-indigo-700">
+                      🎵 “{chantPhrase}”
+                    </div>
+                  )}
+                  <p className="text-xs sm:text-sm font-medium text-slate-600">
                     {selectedTable} бүлэг тус бүрд {selectedMultiplier} {theme.itemLabel} байна
                   </p>
                 </div>

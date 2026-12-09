@@ -47,6 +47,8 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
   const all10Mastered = ALL_TABLES.every((n) =>
     progress.completedTables.includes(n)
   );
+  const verifiedList = progress.verifiedTables || [];
+  const all10Verified = ALL_TABLES.every((n) => verifiedList.includes(n));
   const displayName = progress.studentName.trim() || '2а ангийн сурагч';
   const todayLabel = new Intl.DateTimeFormat('mn-MN', {
     year: 'numeric',
@@ -183,6 +185,13 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
       unlocked: [2, 3, 4, 5, 6, 7, 8, 9].every((n) =>
         progress.completedTables.includes(n)
       ),
+    },
+    {
+      id: 'exam-graduate',
+      title: '10 өртөөний аварга',
+      desc: 'Бүх 10 хүрдний 10/10 шалгалтыг давсан',
+      emoji: '🎓',
+      unlocked: all10Verified,
     },
   ];
 
@@ -382,29 +391,43 @@ export const BadgesModal: React.FC<BadgesModalProps> = ({
 
         {/* Table Mastery Grid */}
         <div className="mb-6">
-          <h3 className="font-display text-base font-extrabold text-slate-800 mb-3">
-            Хүрд бүрийн тэмдэг
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-base font-extrabold text-slate-800">
+              Хүрд бүрийн тэмдэг
+            </h3>
+            <span className="text-xs font-bold text-indigo-700 tabular-nums">
+              🎓 Шалгалт тэнцсэн: {verifiedList.length}/10
+            </span>
+          </div>
           <div className="grid grid-cols-5 gap-2.5">
             {ALL_TABLES.map((num) => {
               const t = TABLE_THEMES[num];
+              const isVerified = verifiedList.includes(num);
               const isDone = progress.completedTables.includes(num);
               const count = progress.tableCorrectCounts[num] || 0;
               return (
                 <div
                   key={num}
                   className={`rounded-2xl border-2 p-2.5 text-center transition-colors ${
-                    isDone
+                    isVerified
+                      ? 'bg-indigo-50 border-indigo-300'
+                      : isDone
                       ? 'bg-emerald-50 border-emerald-300'
                       : 'bg-slate-50 border-slate-100 opacity-75'
                   }`}
                 >
-                  <div className="text-xl leading-none mb-1">{t.emoji}</div>
+                  <div className="text-xl leading-none mb-1">
+                    {isVerified ? '🎓' : t.emoji}
+                  </div>
                   <div className="font-display text-lg font-black text-slate-900 tabular-nums">
                     {num}
                   </div>
                   <div className="text-[11px] font-semibold text-slate-600 tabular-nums">
-                    {isDone ? 'Цээжилсэн ⭐' : `${Math.min(count, 5)}/5`}
+                    {isVerified
+                      ? 'Тэнцсэн 🎓'
+                      : isDone
+                      ? 'Цээжилсэн ⭐'
+                      : `${Math.min(count, 5)}/5`}
                   </div>
                 </div>
               );

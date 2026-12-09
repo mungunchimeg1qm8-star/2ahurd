@@ -154,6 +154,34 @@ class SoundEngine {
       osc.stop(start + dur + 0.02);
     });
   }
+
+  public playChantNote(stepIndex: number) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    // Gentle major pentatonic ascending scale across 1..10 rows
+    const scale = [
+      392.0, 440.0, 493.88, 523.25, 587.33, 659.25, 739.99, 783.99, 880.0,
+      987.77,
+    ];
+    const freq = scale[Math.max(0, Math.min(scale.length - 1, stepIndex))];
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
 }
 
 export const sound = new SoundEngine();

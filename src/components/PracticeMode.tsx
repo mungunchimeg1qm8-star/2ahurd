@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Star,
   Target,
+  Volume2,
 } from 'lucide-react';
 import {
   ALL_TABLES,
@@ -22,6 +23,10 @@ import {
 } from '../data/tables';
 import { DailyAssignment } from '../utils/storage';
 import { sound } from '../utils/sound';
+import {
+  buildMongolianChantPhrase,
+  speakMongolianText,
+} from '../utils/speech';
 
 interface PracticeModeProps {
   completedTables: number[];
@@ -49,10 +54,18 @@ interface PracticeModeProps {
   ) => void;
   initialTable?: number | null;
   initialMode?: 'assigned' | 'mistakes' | null;
+  initialStyle?: QuestionStyle;
+  muted?: boolean;
 }
 
 type TableFilter = 'core' | 'all' | 'assigned' | 'mistakes' | number;
-type QuestionStyle = 'product' | 'missing' | 'truefalse' | 'compare' | 'word';
+export type QuestionStyle =
+  | 'product'
+  | 'missing'
+  | 'truefalse'
+  | 'compare'
+  | 'word'
+  | 'division';
 
 interface BuiltProblem {
   style: QuestionStyle;
@@ -124,7 +137,7 @@ function buildProblem(
     leftVal < rightVal ? '<' : leftVal > rightVal ? '>' : '=';
 
   const choices =
-    style === 'missing'
+    style === 'missing' || style === 'division'
       ? generateMissingFactorChoices(q.b)
       : generateChoices(q.a, q.b);
 
@@ -165,6 +178,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   onEarnStars,
   initialTable,
   initialMode,
+  initialStyle,
+  muted = false,
 }) => {
   const activeMistakeEntries = Object.entries(mistakeCounts)
     .filter(([, count]) => count > 0)
@@ -182,8 +197,9 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
         initialTable <= 10
       ? initialTable
       : 'core';
+  const startingStyle: QuestionStyle = initialStyle || 'product';
   const [filter, setFilter] = useState<TableFilter>(startingFilter);
-  const [questionStyle, setQuestionStyle] = useState<QuestionStyle>('product');
+  const [questionStyle, setQuestionStyle] = useState<QuestionStyle>(startingStyle);
   const [activeMission, setActiveMission] = useState<StarMission | null>(null);
   const [missionProgress, setMissionProgress] = useState<number>(0);
   const [freeStarCounter, setFreeStarCounter] = useState<number>(0);
@@ -224,7 +240,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   const [problem, setProblem] = useState<BuiltProblem>(() =>
     buildProblem(
       getAllowedTables(startingFilter, null),
-      'product',
+      startingStyle,
       undefined,
       startingFilter === 'mistakes' ? pickMistakePair(mistakeCounts) : null
     )
@@ -251,6 +267,12 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     fallbackStyle: QuestionStyle
   ): QuestionStyle => {
     if (!mission) return fallbackStyle;
+    if (mission.styleMode === 'word') {
+      return 'word';
+    }
+    if (mission.styleMode === 'division') {
+      return 'division';
+    }
     if (mission.styleMode === 'compare_tf') {
       return Math.random() < 0.5 ? 'truefalse' : 'compare';
     }
@@ -422,7 +444,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     );
     let wrongGiven = String(picked);
     let expectedAnswer = String(problem.answer);
-    if (problem.style === 'missing') {
+    if (problem.style === 'missing' || problem.style === 'division') {
       expectedAnswer = String(problem.b);
     } else if (problem.style === 'truefalse') {
       wrongGiven = picked === 'true' ? 'Үнэн' : 'Худал';
@@ -436,6 +458,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
       ? 'assigned'
       : problem.style === 'word'
       ? 'word'
+      : problem.style === 'division'
+      ? 'division'
       : `table:${problem.a}`;
     const taskLabel = activeMission
       ? `${activeMission.emoji} ${activeMission.title}`
@@ -443,6 +467,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
       ? '📌 Өдрийн даалгавар'
       : problem.style === 'word'
       ? '📝 Өгүүлбэртэй бодлого'
+      : problem.style === 'division'
+      ? '➗ Хуваахын холбоос'
       : `${problem.a}-ийн хүрдний дасгал`;
     onRecordAnswer(problem.a, problem.b, false, {
       wrongGiven,
@@ -517,7 +543,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {STAR_MISSIONS.map((m) => {
             const isActive = activeMission?.id === m.id;
             const doneCount = missionCompletions[m.id] || 0;
@@ -749,6 +775,17 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
             >
               📝 Өгүүлбэртэй
             </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStyle('division')}
+              className={`px-3 py-1.5 rounded-xl font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer ${
+                !activeMission && questionStyle === 'division'
+                  ? 'bg-teal-500 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              ➗ Хуваах (24 ÷ 4 = ?)
+            </button>
           </div>
 
           {!activeMission && typeof filter === 'number' && (
@@ -778,22 +815,53 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
         >
           <div className="flex items-center gap-2 text-sm font-display font-extrabold">
             <span className="text-xl" aria-hidden="true">
-              {theme.emoji}
+              {problem.style === 'word'
+                ? '📝'
+                : problem.style === 'division'
+                ? '➗'
+                : theme.emoji}
             </span>
-            <span>{problem.a}-ийн хүрдний дасгал</span>
+            <span>
+              {problem.style === 'word'
+                ? `Өгүүлбэртэй бодлого · ${problem.a}-ийн хүрд`
+                : problem.style === 'division'
+                ? `Хуваахын холбоос · ${problem.a}-ийн хүрд`
+                : `${problem.a}-ийн хүрдний дасгал`}
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              sound.playPop();
-              setShowVisualHint((prev) => !prev);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 text-slate-800 hover:bg-white text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Lightbulb className="w-4 h-4 text-amber-500" />
-            <span>{showVisualHint ? 'Зураг нуух' : 'Зургаар харах'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                sound.playChantNote(problem.b - 1);
+                const textToSpeak =
+                  problem.style === 'word'
+                    ? problem.wordText
+                    : problem.style === 'division'
+                    ? `${problem.answer} хуваах нь ${problem.a} тэнцүү хэд вэ`
+                    : buildMongolianChantPhrase(problem.a, problem.b);
+                speakMongolianText(textToSpeak, muted);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 text-slate-800 hover:bg-white text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Бодлого сонсох"
+            >
+              <Volume2 className="w-4 h-4 text-sky-600" />
+              <span className="hidden sm:inline">Унших</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                sound.playPop();
+                setShowVisualHint((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 text-slate-800 hover:bg-white text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Lightbulb className="w-4 h-4 text-amber-500" />
+              <span>{showVisualHint ? 'Зураг нуух' : 'Зургаар харах'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="p-6 sm:p-8">
@@ -909,6 +977,24 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
               </div>
             )}
 
+            {problem.style === 'division' && (
+              <div className="space-y-2">
+                <div className="text-xs font-display font-bold text-teal-800">
+                  Үржүүлэхийн эсрэг үйлдэл · {problem.a} × ? = {problem.answer}
+                </div>
+                <div className="font-display text-5xl sm:text-6xl font-black text-slate-900 tabular-nums tracking-tight">
+                  {problem.answer} ÷ {problem.a} ={' '}
+                  <span
+                    className={
+                      status === 'correct' ? 'text-emerald-600' : 'text-teal-700'
+                    }
+                  >
+                    {status === 'correct' ? problem.b : '?'}
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* Feedback Message */}
             <div className="min-h-[36px] mt-4 flex items-center justify-center">
               {status === 'correct' && (
@@ -928,6 +1014,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                     ? 'Зөв үржвэрийг сонгох эсвэл доор бичээрэй'
                     : problem.style === 'word'
                     ? 'Өгүүлбэрийг уншиж, зургийг тоолоод зөв хариуг олоорой'
+                    : problem.style === 'division'
+                    ? `${problem.answer}-ийг ${problem.a} тэнцүү бүлэгт хуваахад хэд гарах вэ?`
                     : problem.style === 'missing'
                     ? 'Асуултын тэмдгийн оронд тохирох тоог олоорой'
                     : problem.style === 'truefalse'
@@ -942,7 +1030,9 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
           {showVisualHint && (
             <div className="mb-6 bg-amber-50/70 border border-amber-200 rounded-2xl p-4 animate-pop">
               <p className="text-xs font-semibold text-amber-900 text-center mb-2.5">
-                {`${problem.a} бүлэг тус бүрд ${problem.b} ${theme.itemLabel}:`}
+                {problem.style === 'division'
+                  ? `Нийт ${problem.answer} ${theme.itemLabel}-ийг ${problem.a} тэнцүү бүлэг болгов:`
+                  : `${problem.a} бүлэг тус бүрд ${problem.b} ${theme.itemLabel}:`}
               </p>
               <div className="flex flex-wrap gap-2 justify-center">
                 {Array.from({ length: problem.a }).map((_, gIdx) => (
@@ -982,7 +1072,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
           {/* Answer Controls by Problem Style */}
           {(problem.style === 'product' ||
             problem.style === 'missing' ||
-            problem.style === 'word') && (
+            problem.style === 'word' ||
+            problem.style === 'division') && (
             <>
               <div className="grid grid-cols-2 gap-3.5 mb-6">
                 {problem.choices.map((choice, idx) => {

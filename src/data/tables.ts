@@ -252,14 +252,20 @@ export function getRandomQuestion(
 }
 
 export interface StarMission {
-  id: 'easy-warmup' | 'mid-bee' | 'rocket-hard' | 'compare-quest';
+  id:
+    | 'easy-warmup'
+    | 'mid-bee'
+    | 'rocket-hard'
+    | 'compare-quest'
+    | 'word-quest'
+    | 'division-quest';
   title: string;
   emoji: string;
   desc: string;
   tables: number[];
   targetCount: number;
   rewardStars: number;
-  styleMode: 'standard' | 'compare_tf';
+  styleMode: 'standard' | 'compare_tf' | 'word' | 'division';
   cardColor: string;
 }
 
@@ -307,6 +313,28 @@ export const STAR_MISSIONS: StarMission[] = [
     rewardStars: 3,
     styleMode: 'compare_tf',
     cardColor: 'bg-rose-50 border-rose-300 text-rose-950',
+  },
+  {
+    id: 'word-quest',
+    title: 'Өгүүлбэртэй бодлого',
+    emoji: '📝',
+    desc: 'Бүх 2–9 хүрд · 5 өгүүлбэр',
+    tables: CORE_TABLES,
+    targetCount: 5,
+    rewardStars: 3,
+    styleMode: 'word',
+    cardColor: 'bg-indigo-50 border-indigo-300 text-indigo-950',
+  },
+  {
+    id: 'division-quest',
+    title: 'Хуваахын холбоос',
+    emoji: '➗',
+    desc: 'Бүх 2–9 хүрд · 5 бодлого',
+    tables: CORE_TABLES,
+    targetCount: 5,
+    rewardStars: 3,
+    styleMode: 'division',
+    cardColor: 'bg-teal-50 border-teal-300 text-teal-950',
   },
 ];
 
@@ -404,6 +432,23 @@ export const WORD_PROBLEM_TEMPLATES: WordProblemTemplate[] = [
     buildText: (a, b) =>
       `Хайрцаг бүрт ${b} тоглоомон машин байна. ${a} хайрцагт нийт хэдэн машин байх вэ?`,
   },
+];
+
+export const ADVENTURE_STATIONS: Array<{
+  table: number;
+  name: string;
+  milestoneReward?: string;
+}> = [
+  { table: 1, name: 'Одны гараа' },
+  { table: 2, name: 'Алимны цэцэрлэг' },
+  { table: 3, name: 'Жимстэй нуга', milestoneReward: '❄️ 3 өртөө: 3D Сүлд модны цасан гэрэл' },
+  { table: 4, name: 'Дэгдээхэйн хотхон' },
+  { table: 5, name: 'Цэцэгт хөндий' },
+  { table: 6, name: 'Зөгийн үүр', milestoneReward: '🎀 6 өртөө: 3D Сүлд модны алтан хонх' },
+  { table: 7, name: 'Эрвээхэйн ой' },
+  { table: 8, name: 'Мэлхийн нуур' },
+  { table: 9, name: 'Сансрын буудал' },
+  { table: 10, name: 'Аваргын ордон', milestoneReward: '👑 10 өртөө: 3D Хаан титэм & Өргөмжлөл' },
 ];
 
 export function pickWordProblemTemplate(

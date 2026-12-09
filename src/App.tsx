@@ -12,14 +12,18 @@ import {
   HeartHandshake,
   KeyRound,
   LogOut,
+  FileText,
+  Gamepad2,
 } from 'lucide-react';
 import { LearnMode } from './components/LearnMode';
 import { PracticeMode } from './components/PracticeMode';
 import { QuizMode } from './components/QuizMode';
+import { GamesMode } from './components/GamesMode';
 import { BadgesModal } from './components/BadgesModal';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import { ParentReportModal } from './components/ParentReportModal';
 import { WishTreeModal, WishTreeStudent } from './components/WishTreeModal';
+import { TableExamModal } from './components/TableExamModal';
 import {
   StudentProgress,
   StarGiftItem,
@@ -36,7 +40,7 @@ import {
 import { getAvatarById } from './data/tables';
 import { sound } from './utils/sound';
 
-type AppMode = 'learn' | 'practice' | 'quiz';
+type AppMode = 'learn' | 'practice' | 'word' | 'games' | 'quiz';
 
 interface ClassOverview {
   dailyAssignment: DailyAssignment | null;
@@ -67,6 +71,7 @@ export default function App() {
   const [isWishTreeOpen, setIsWishTreeOpen] = useState<boolean>(false);
   const [isTeacherOpen, setIsTeacherOpen] = useState<boolean>(false);
   const [isParentOpen, setIsParentOpen] = useState<boolean>(false);
+  const [examTableNum, setExamTableNum] = useState<number | null>(null);
 
   // Tokens held strictly in React state (never localStorage)
   const [teacherToken, setTeacherToken] = useState<string | null>(null);
@@ -138,6 +143,7 @@ export default function App() {
             avatarId: nextProgress.avatarId,
             wishNote: nextProgress.wishNote,
             completedTables: nextProgress.completedTables,
+            verifiedTables: nextProgress.verifiedTables,
             tableCorrectCounts: nextProgress.tableCorrectCounts,
             missionCompletions: nextProgress.missionCompletions,
             mistakeCounts: nextProgress.mistakeCounts,
@@ -161,6 +167,7 @@ export default function App() {
           const serverData = (await res.json()) as {
             avatarId?: string;
             wishNote?: string;
+            verifiedTables?: number[];
             missionCompletions?: Record<string, number>;
             mistakeCounts?: Record<string, number>;
             mistakeHistory?: Record<string, number>;
@@ -186,6 +193,11 @@ export default function App() {
               const nextGifts = Array.isArray(serverData.starGifts)
                 ? serverData.starGifts
                 : curr.starGifts;
+              const nextVerified = Array.isArray(serverData.verifiedTables)
+                ? Array.from(
+                    new Set([...curr.verifiedTables, ...serverData.verifiedTables])
+                  ).sort((a, b) => a - b)
+                : curr.verifiedTables;
               const nextMissions =
                 serverData.missionCompletions &&
                 typeof serverData.missionCompletions === 'object'
@@ -203,6 +215,7 @@ export default function App() {
                   typeof serverData.wishNote === 'string'
                     ? serverData.wishNote
                     : curr.wishNote,
+                verifiedTables: nextVerified,
                 missionCompletions: nextMissions,
                 mistakeCounts:
                   serverData.mistakeCounts &&
@@ -264,6 +277,7 @@ export default function App() {
       avatarId?: string;
       wishNote?: string;
       completedTables: number[];
+      verifiedTables?: number[];
       tableCorrectCounts: Record<number, number>;
       missionCompletions?: Record<string, number>;
       mistakeCounts?: Record<string, number>;
@@ -306,6 +320,9 @@ export default function App() {
       avatarId: serverProg?.avatarId || 'owl',
       wishNote: typeof serverProg?.wishNote === 'string' ? serverProg.wishNote : '',
       completedTables: serverProg?.completedTables || [],
+      verifiedTables: Array.isArray(serverProg?.verifiedTables)
+        ? serverProg.verifiedTables
+        : [],
       tableCorrectCounts: serverProg?.tableCorrectCounts || {},
       missionCompletions: serverProg?.missionCompletions || {},
       mistakeCounts: serverProg?.mistakeCounts || {},
@@ -603,7 +620,7 @@ export default function App() {
 
   const handleSwitchMode = (nextMode: AppMode) => {
     sound.playPop();
-    if (nextMode !== 'practice') {
+    if (nextMode !== 'practice' && nextMode !== 'word') {
       setPracticeTargetTable(null);
       setPracticeInitialMode(null);
     }
@@ -934,6 +951,46 @@ export default function App() {
         return nextState;
       });
       return brokeRecord;
+    },
+    [syncToServer]
+  );
+
+  const handleCompleteTableExam = useCallback(
+    (result: {
+      tableNum: number;
+      correctCount: number;
+      passed: boolean;
+      stars: number;
+    }) => {
+      const today = getTodayDateStr();
+      setProgress((prev) => {
+        const nextVerified =
+          result.passed && !prev.verifiedTables.includes(result.tableNum)
+            ? [...prev.verifiedTables, result.tableNum].sort((a, b) => a - b)
+            : prev.verifiedTables;
+        const nextCompleted =
+          result.passed && !prev.completedTables.includes(result.tableNum)
+            ? [...prev.completedTables, result.tableNum].sort((a, b) => a - b)
+            : prev.completedTables;
+        const nextEarned = prev.earnedStars + result.stars;
+        const nextDays = prev.activeDays.includes(today)
+          ? prev.activeDays
+          : [...prev.activeDays, today].slice(-60);
+        const nextState: StudentProgress = {
+          ...prev,
+          verifiedTables: nextVerified,
+          completedTables: nextCompleted,
+          totalCorrectAnswers: prev.totalCorrectAnswers + result.correctCount,
+          earnedStars: nextEarned,
+          totalStarsEarned: nextEarned + prev.teacherStars + prev.parentStars,
+          activeDays: nextDays,
+        };
+        const note = result.passed
+          ? `🎓 ${result.tableNum}-ийн хүрдний 10/10 шалгалтад ${result.correctCount}/10 тэнцлээ (+${result.stars} ⭐)`
+          : `${result.tableNum}-ийн хүрдний шалгалтад ${result.correctCount}/10 бодлоо`;
+        syncToServer(nextState, note, true);
+        return nextState;
+      });
     },
     [syncToServer]
   );
@@ -1457,50 +1514,78 @@ export default function App() {
             )}
           </div>
 
-          {/* 3-Mode Navigation Bar */}
+          {/* 5-Mode Navigation Bar */}
           <nav
             aria-label="Горим сонгох"
-            className="max-w-2xl mx-auto grid grid-cols-3 gap-2 sm:gap-3 p-1.5 bg-sky-100/90 border-2 border-sky-200 rounded-2xl"
+            className="max-w-5xl mx-auto grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 bg-sky-100/90 border-2 border-sky-200 rounded-2xl"
           >
             <button
               type="button"
               onClick={() => handleSwitchMode('learn')}
-              className={`flex items-center justify-center gap-2 min-h-[52px] px-3 py-2.5 rounded-xl font-display font-black text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+              className={`flex items-center justify-center gap-1.5 min-h-[52px] px-2.5 py-2.5 rounded-xl font-display font-black text-xs sm:text-sm transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
                 mode === 'learn'
                   ? 'bg-sky-500 border-sky-700 text-white shadow-sm'
                   : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
               }`}
               aria-current={mode === 'learn' ? 'page' : undefined}
             >
-              <BookOpen className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <BookOpen className="w-4 h-4 shrink-0" />
               <span className="truncate">Хүрд харах</span>
             </button>
 
             <button
               type="button"
               onClick={() => handleSwitchMode('practice')}
-              className={`flex items-center justify-center gap-2 min-h-[52px] px-3 py-2.5 rounded-xl font-display font-black text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+              className={`flex items-center justify-center gap-1.5 min-h-[52px] px-2.5 py-2.5 rounded-xl font-display font-black text-xs sm:text-sm transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
                 mode === 'practice'
                   ? 'bg-emerald-500 border-emerald-700 text-white shadow-sm'
                   : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
               }`}
               aria-current={mode === 'practice' ? 'page' : undefined}
             >
-              <Pencil className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <Pencil className="w-4 h-4 shrink-0" />
               <span className="truncate">Дасгал ажиллах</span>
             </button>
 
             <button
               type="button"
+              onClick={() => handleSwitchMode('word')}
+              className={`flex items-center justify-center gap-1.5 min-h-[52px] px-2.5 py-2.5 rounded-xl font-display font-black text-xs sm:text-sm transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+                mode === 'word'
+                  ? 'bg-indigo-500 border-indigo-700 text-white shadow-sm'
+                  : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
+              }`}
+              aria-current={mode === 'word' ? 'page' : undefined}
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span className="truncate">Өгүүлбэртэй</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('games')}
+              className={`flex items-center justify-center gap-1.5 min-h-[52px] px-2.5 py-2.5 rounded-xl font-display font-black text-xs sm:text-sm transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+                mode === 'games'
+                  ? 'bg-rose-500 border-rose-700 text-white shadow-sm'
+                  : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
+              }`}
+              aria-current={mode === 'games' ? 'page' : undefined}
+            >
+              <Gamepad2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">Тоглоом ба Баг</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleSwitchMode('quiz')}
-              className={`flex items-center justify-center gap-2 min-h-[52px] px-3 py-2.5 rounded-xl font-display font-black text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
+              className={`col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 min-h-[52px] px-2.5 py-2.5 rounded-xl font-display font-black text-xs sm:text-sm transition-all cursor-pointer whitespace-nowrap border-b-4 active:translate-y-0.5 ${
                 mode === 'quiz'
                   ? 'bg-amber-400 border-amber-600 text-slate-900 shadow-sm'
                   : 'bg-white/80 border-transparent text-slate-700 hover:bg-white'
               }`}
               aria-current={mode === 'quiz' ? 'page' : undefined}
             >
-              <Zap className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <Zap className="w-4 h-4 shrink-0" />
               <span className="truncate">Хурдны тэмцээн</span>
             </button>
           </nav>
@@ -1708,26 +1793,33 @@ export default function App() {
         {mode === 'learn' && (
           <LearnMode
             completedTables={progress.completedTables}
+            verifiedTables={progress.verifiedTables}
+            muted={progress.muted}
             onToggleCompleteTable={handleToggleCompleteTable}
             onPracticeTable={handleJumpToPracticeTable}
+            onStartTableExam={(num) => setExamTableNum(num)}
           />
         )}
 
-        {mode === 'practice' && (
+        {(mode === 'practice' || mode === 'word') && (
           <PracticeMode
-            key={`practice-${practiceTargetTable ?? practiceInitialMode ?? 'default'}`}
+            key={`practice-${mode}-${practiceTargetTable ?? practiceInitialMode ?? 'default'}`}
             initialTable={practiceTargetTable}
             initialMode={practiceInitialMode}
+            initialStyle={mode === 'word' ? 'word' : 'product'}
             completedTables={progress.completedTables}
             tableCorrectCounts={progress.tableCorrectCounts}
             missionCompletions={progress.missionCompletions}
             mistakeCounts={progress.mistakeCounts}
             dailyAssignment={classOverview?.dailyAssignment ?? null}
             totalStarsEarned={progress.totalStarsEarned}
+            muted={progress.muted}
             onRecordAnswer={handleRecordPracticeAnswer}
             onEarnStars={handleEarnStars}
           />
         )}
+
+        {mode === 'games' && <GamesMode onEarnStars={handleEarnStars} />}
 
         {mode === 'quiz' && (
           <QuizMode
@@ -1773,6 +1865,7 @@ export default function App() {
         currentStudentName={progress.studentName}
         currentStudentStars={progress.totalStarsEarned}
         currentWishNote={progress.wishNote || ''}
+        verifiedTablesCount={progress.verifiedTables.length}
         onSaveWishNote={handleSaveWishNote}
       />
 
@@ -1782,6 +1875,25 @@ export default function App() {
         onClose={() => setIsParentOpen(false)}
         parentToken={parentToken}
         onSetParentToken={setParentToken}
+      />
+
+      {/* Official 10/10 Table Verification Exam Modal */}
+      <TableExamModal
+        isOpen={examTableNum !== null}
+        tableNum={examTableNum}
+        alreadyVerified={
+          examTableNum !== null && progress.verifiedTables.includes(examTableNum)
+        }
+        onClose={() => setExamTableNum(null)}
+        onCompleteExam={handleCompleteTableExam}
+        onRecordMistake={(a, b, given, expected) => {
+          handleRecordPracticeAnswer(a, b, false, {
+            wrongGiven: given,
+            expectedAnswer: expected,
+            taskKey: `table:${a}`,
+            taskLabel: `🎓 ${a}-ийн хүрдний шалгалт`,
+          });
+        }}
       />
     </div>
   );
