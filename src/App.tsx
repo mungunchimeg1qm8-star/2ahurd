@@ -77,27 +77,13 @@ export default function App() {
   const [teacherToken, setTeacherToken] = useState<string | null>(null);
   const [parentToken, setParentToken] = useState<string | null>(null);
 
-  // Student auth state: password (username/phone + password), 4-digit code, or register
-  const [loginMode, setLoginMode] = useState<'password' | 'code' | 'register'>(
-    'password'
-  );
-  const [loginIdentifierInput, setLoginIdentifierInput] = useState<string>('');
-  const [loginPasswordInput, setLoginPasswordInput] = useState<string>('');
+  // Student auth state: direct secret-code login (no username required) or quick name registration for a new code
+  const [showQuickRegister, setShowQuickRegister] = useState<boolean>(false);
   const [studentCodeInput, setStudentCodeInput] = useState<string>('');
   const [nameInput, setNameInput] = useState<string>('');
-  const [regIdentifierInput, setRegIdentifierInput] = useState<string>('');
-  const [regPasswordInput, setRegPasswordInput] = useState<string>('');
   const [isEditingStudent, setIsEditingStudent] = useState<boolean>(
     () => !loadProgress().studentId
   );
-  const [isSettingCredentials, setIsSettingCredentials] = useState<boolean>(false);
-  const [setupIdentifierInput, setSetupIdentifierInput] = useState<string>('');
-  const [setupPasswordInput, setSetupPasswordInput] = useState<string>('');
-  const [setupSaving, setSetupSaving] = useState<boolean>(false);
-  const [setupMessage, setSetupMessage] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
   const [authSaving, setAuthSaving] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>('');
   const [syncNotice, setSyncNotice] = useState<string>('');
@@ -344,75 +330,20 @@ export default function App() {
       starGifts: Array.isArray(serverProg?.starGifts) ? serverProg.starGifts : [],
       gamesPlayed: serverProg?.gamesPlayed || 0,
     }));
-    setLoginIdentifierInput('');
-    setLoginPasswordInput('');
     setStudentCodeInput('');
     setIssuedCodesBanner(null);
+    setShowQuickRegister(false);
     setIsEditingStudent(false);
-    setIsSettingCredentials(false);
-    setSetupMessage(null);
     setSyncNotice('Сайн уу! Чиний бүх явц багш болон эцэг эхэд харагдана.');
     window.setTimeout(() => setSyncNotice(''), 3500);
     fetchClassOverview();
-  };
-
-  const handleStudentPasswordLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanedId = loginIdentifierInput.trim();
-    const cleanedPw = loginPasswordInput.trim();
-    if (cleanedId.length < 2 || cleanedPw.length < 4) {
-      setAuthError('Нэвтрэх нэр (эсвэл утас) болон 4+ тэмдэгттэй нууц үгээ оруулаарай.');
-      return;
-    }
-
-    setAuthError('');
-    setAuthSaving(true);
-    try {
-      const res = await fetch('/api/student/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: cleanedId, password: cleanedPw }),
-      });
-      const data = (await res.json()) as {
-        studentId?: string;
-        studentToken?: string;
-        name?: string;
-        studentCode?: string;
-        studentLogin?: string | null;
-        hasStudentPassword?: boolean;
-        progress?: {
-          completedTables: number[];
-          tableCorrectCounts: Record<number, number>;
-          quizHighScore: number;
-          quizBestStreak: number;
-          quizBestStars: number;
-          totalCorrectAnswers: number;
-          totalStarsEarned: number;
-          gamesPlayed: number;
-        };
-        error?: string;
-      };
-
-      if (!res.ok || !data.studentId || !data.studentToken) {
-        setAuthError(
-          data.error || 'Нэвтрэх нэр/утас эсвэл нууц үг буруу байна.'
-        );
-        return;
-      }
-
-      applyStudentLoginResponse(data);
-    } catch {
-      setAuthError('Сервертэй холбогдож чадсангүй.');
-    } finally {
-      setAuthSaving(false);
-    }
   };
 
   const handleStudentCodeLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = studentCodeInput.trim();
     if (!/^\d{4,8}$/.test(cleaned)) {
-      setAuthError('Багшаас өгсөн 4 оронтой кодоо оруулаарай.');
+      setAuthError('4–8 оронтой нууц кодоо оруулаарай.');
       return;
     }
 
@@ -432,7 +363,10 @@ export default function App() {
         studentLogin?: string | null;
         hasStudentPassword?: boolean;
         progress?: {
+          avatarId?: string;
+          wishNote?: string;
           completedTables: number[];
+          verifiedTables?: number[];
           tableCorrectCounts: Record<number, number>;
           quizHighScore: number;
           quizBestStreak: number;
@@ -445,7 +379,7 @@ export default function App() {
       };
 
       if (!res.ok || !data.studentId || !data.studentToken) {
-        setAuthError(data.error || 'Код буруу байна.');
+        setAuthError(data.error || 'Нууц код буруу байна.');
         return;
       }
 
@@ -460,19 +394,8 @@ export default function App() {
   const handleSelfRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedName = nameInput.replace(/\s+/g, ' ').trim();
-    const cleanedId = regIdentifierInput.trim();
-    const cleanedPw = regPasswordInput.trim();
-
     if (cleanedName.length < 2) {
       setAuthError('Нэрээ дор хаяж 2 үсгээр бичээрэй.');
-      return;
-    }
-    if (cleanedId.length < 2) {
-      setAuthError('Нэвтрэх нэр эсвэл утасны дугаараа 2+ тэмдэгтээр оруулаарай.');
-      return;
-    }
-    if (cleanedPw.length < 4) {
-      setAuthError('Нууц үгээ дор хаяж 4 тэмдэгтээр зохиогоорой.');
       return;
     }
 
@@ -482,11 +405,7 @@ export default function App() {
       const res = await fetch('/api/student/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: cleanedName,
-          identifier: cleanedId,
-          password: cleanedPw,
-        }),
+        body: JSON.stringify({ name: cleanedName }),
       });
       const data = (await res.json()) as {
         studentId?: string;
@@ -494,7 +413,7 @@ export default function App() {
         name?: string;
         studentCode?: string;
         parentCode?: string;
-        studentLogin?: string;
+        studentLogin?: string | null;
         hasStudentPassword?: boolean;
         error?: string;
       };
@@ -512,13 +431,12 @@ export default function App() {
         studentToken: data.studentToken,
         studentName: data.name || cleanedName,
         studentCode: data.studentCode || '',
-        studentLogin: data.studentLogin || cleanedId,
-        hasStudentPassword: true,
+        studentLogin: data.studentLogin || '',
+        hasStudentPassword: false,
       };
       setProgress(updated);
       setNameInput('');
-      setRegIdentifierInput('');
-      setRegPasswordInput('');
+      setShowQuickRegister(false);
       setIsEditingStudent(false);
       if (data.studentCode && data.parentCode) {
         setIssuedCodesBanner({
@@ -534,65 +452,6 @@ export default function App() {
     }
   };
 
-  const handleSaveStudentCredentials = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!progress.studentId || !progress.studentToken) return;
-    const cleanedId = setupIdentifierInput.trim();
-    const cleanedPw = setupPasswordInput.trim();
-    if (cleanedId.length < 2 || cleanedPw.length < 4) {
-      setSetupMessage({
-        type: 'error',
-        text: 'Нэвтрэх нэр (эсвэл утас) 2+, нууц үг 4+ тэмдэгттэй байна.',
-      });
-      return;
-    }
-
-    setSetupSaving(true);
-    setSetupMessage(null);
-    try {
-      const res = await fetch('/api/student/credentials', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          studentId: progress.studentId,
-          studentToken: progress.studentToken,
-          identifier: cleanedId,
-          password: cleanedPw,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        studentLogin?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        setSetupMessage({
-          type: 'error',
-          text: data.error || 'Хадгалахад алдаа гарлаа.',
-        });
-        return;
-      }
-      sound.playCorrect();
-      setProgress((prev) => ({
-        ...prev,
-        studentLogin: data.studentLogin || cleanedId,
-        hasStudentPassword: true,
-      }));
-      setSetupPasswordInput('');
-      setSetupMessage({
-        type: 'success',
-        text: `Амжилттай! Дараа нь "${data.studentLogin || cleanedId}" ба нууц үгээрээ орж болно.`,
-      });
-    } catch {
-      setSetupMessage({
-        type: 'error',
-        text: 'Сервертэй холбогдож чадсангүй.',
-      });
-    } finally {
-      setSetupSaving(false);
-    }
-  };
-
   const handleStudentSignOut = () => {
     sound.playPop();
     setProgress((prev) => ({
@@ -600,8 +459,7 @@ export default function App() {
       muted: prev.muted,
     }));
     setIssuedCodesBanner(null);
-    setIsSettingCredentials(false);
-    setSetupMessage(null);
+    setShowQuickRegister(false);
     setAuthError('');
     setIsEditingStudent(true);
   };
@@ -1196,14 +1054,18 @@ export default function App() {
             </p>
           </div>
 
-          {/* Student Login / Registration / Status Bar */}
+          {/* Student Secret-Code Login / Status Bar */}
           <div className="max-w-2xl mx-auto mb-5">
             {isEditingStudent ? (
-              <div className="bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 border-2 border-amber-300 rounded-3xl p-4 sm:p-5 shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 border-2 border-amber-300 rounded-3xl p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-display font-black text-amber-950 text-base">
                     <KeyRound className="w-5 h-5 text-amber-600 shrink-0" />
-                    <span>Сурагч нэвтрэх</span>
+                    <span>
+                      {showQuickRegister
+                        ? '✨ Шинэ нууц код авах'
+                        : '🔑 Сурагчийн нууц кодоор нэвтрэх'}
+                    </span>
                   </div>
 
                   {progress.studentId && (
@@ -1217,151 +1079,88 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 3 Clear Auth Tabs */}
-                <div className="grid grid-cols-3 gap-1.5 bg-amber-100/80 p-1 rounded-xl mb-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sound.playPop();
-                      setAuthError('');
-                      setLoginMode('password');
-                    }}
-                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer ${
-                      loginMode === 'password'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-amber-900/80 hover:text-slate-900'
-                    }`}
-                  >
-                    🔑 Нэр / Утас
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sound.playPop();
-                      setAuthError('');
-                      setLoginMode('code');
-                    }}
-                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer ${
-                      loginMode === 'code'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-amber-900/80 hover:text-slate-900'
-                    }`}
-                  >
-                    🎫 4 оронтой код
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sound.playPop();
-                      setAuthError('');
-                      setLoginMode('register');
-                    }}
-                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer ${
-                      loginMode === 'register'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-amber-900/80 hover:text-slate-900'
-                    }`}
-                  >
-                    ✨ Бүртгүүлэх
-                  </button>
-                </div>
-
-                {loginMode === 'password' && (
-                  <form
-                    onSubmit={handleStudentPasswordLogin}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5"
-                  >
-                    <input
-                      type="text"
-                      maxLength={40}
-                      value={loginIdentifierInput}
-                      onChange={(e) => setLoginIdentifierInput(e.target.value)}
-                      placeholder="Нэвтрэх нэр эсвэл утас (ж.нь: 99112233)"
-                      className="sm:col-span-5 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
-                    />
-                    <input
-                      type="password"
-                      maxLength={64}
-                      value={loginPasswordInput}
-                      onChange={(e) => setLoginPasswordInput(e.target.value)}
-                      placeholder="Нууц үг"
-                      className="sm:col-span-4 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={authSaving}
-                      className="sm:col-span-3 min-h-[46px] px-4 rounded-xl bg-amber-400 border-b-4 border-amber-600 text-slate-900 hover:bg-amber-300 font-display font-black text-base transition-colors cursor-pointer whitespace-nowrap active:translate-y-0.5"
+                {!showQuickRegister ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-bold text-amber-950/85">
+                      Нэвтрэх нэр бичих шаардлагагүй — багшаас өгсөн нууц кодоо оруулаад шууд нэвтэрнэ үү!
+                    </p>
+                    <form
+                      onSubmit={handleStudentCodeLogin}
+                      className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
                     >
-                      {authSaving ? 'Шалгаж...' : 'Нэвтрэх 🚀'}
-                    </button>
-                  </form>
-                )}
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={8}
+                        value={studentCodeInput}
+                        onChange={(e) => setStudentCodeInput(e.target.value)}
+                        placeholder="Нууц кодоо бичнэ үү (ж.нь: 4821)"
+                        className="flex-1 min-h-[48px] px-4 rounded-xl border-2 border-amber-200 bg-white font-display text-lg font-extrabold tracking-widest text-slate-900 tabular-nums focus:border-sky-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={authSaving}
+                        className="px-6 min-h-[48px] rounded-xl bg-amber-400 border-b-4 border-amber-600 text-slate-900 hover:bg-amber-300 font-display font-black text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+                      >
+                        {authSaving ? 'Шалгаж...' : 'Нэвтрэх 🚀'}
+                      </button>
+                    </form>
 
-                {loginMode === 'code' && (
-                  <form
-                    onSubmit={handleStudentCodeLogin}
-                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
-                  >
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={8}
-                      value={studentCodeInput}
-                      onChange={(e) => setStudentCodeInput(e.target.value)}
-                      placeholder="Багшаас өгсөн 4 оронтой код (ж.нь: 4821)"
-                      className="flex-1 min-h-[46px] px-4 rounded-xl border-2 border-amber-200 bg-white font-display text-lg font-extrabold tracking-widest text-slate-900 tabular-nums focus:border-sky-400 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={authSaving}
-                      className="px-6 min-h-[46px] rounded-xl bg-amber-400 border-b-4 border-amber-600 text-slate-900 hover:bg-amber-300 font-display font-black text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+                    <div className="pt-0.5 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playPop();
+                          setAuthError('');
+                          setShowQuickRegister(true);
+                        }}
+                        className="text-xs font-extrabold text-sky-800 hover:text-sky-950 hover:underline cursor-pointer"
+                      >
+                        Нууц код байхгүй юу? Өөрийн нэрээр шинэ код авах →
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-bold text-amber-950/85">
+                      Зөвхөн өөрийн нэрээ бичээд 4 оронтой нууц код шууд аваарай!
+                    </p>
+                    <form
+                      onSubmit={handleSelfRegister}
+                      className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
                     >
-                      {authSaving ? 'Шалгаж...' : 'Кодоор орох'}
-                    </button>
-                  </form>
-                )}
-
-                {loginMode === 'register' && (
-                  <form
-                    onSubmit={handleSelfRegister}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5"
-                  >
-                    <input
-                      type="text"
-                      maxLength={40}
-                      value={nameInput}
-                      onChange={(e) => setNameInput(e.target.value)}
-                      placeholder="Өөрийн нэр (ж.нь: Анужин)"
-                      className="sm:col-span-4 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      maxLength={40}
-                      value={regIdentifierInput}
-                      onChange={(e) => setRegIdentifierInput(e.target.value)}
-                      placeholder="Нэвтрэх нэр эсвэл утас"
-                      className="sm:col-span-3 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
-                    />
-                    <input
-                      type="password"
-                      maxLength={64}
-                      value={regPasswordInput}
-                      onChange={(e) => setRegPasswordInput(e.target.value)}
-                      placeholder="Нууц үг (4+)"
-                      className="sm:col-span-3 min-h-[46px] px-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
-                    />
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={nameInput}
+                        onChange={(e) => setNameInput(e.target.value)}
+                        placeholder="Өөрийн нэр (ж.нь: Анужин)"
+                        className="flex-1 min-h-[48px] px-4 rounded-xl border-2 border-amber-200 bg-white text-sm font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={authSaving}
+                        className="px-6 min-h-[48px] rounded-xl bg-emerald-500 border-b-4 border-emerald-700 text-white hover:bg-emerald-600 font-display font-black text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+                      >
+                        {authSaving ? 'Үүсгэж...' : 'Нууц код авах ✨'}
+                      </button>
+                    </form>
                     <button
-                      type="submit"
-                      disabled={authSaving}
-                      className="sm:col-span-2 min-h-[46px] px-3 rounded-xl bg-emerald-500 border-b-4 border-emerald-700 text-white hover:bg-emerald-600 font-display font-black text-sm transition-colors cursor-pointer whitespace-nowrap active:translate-y-0.5"
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setAuthError('');
+                        setShowQuickRegister(false);
+                      }}
+                      className="text-xs font-extrabold text-amber-900 hover:underline cursor-pointer"
                     >
-                      {authSaving ? '...' : 'Үүсгэх'}
+                      ← Буцаад нууц кодоор нэвтрэх
                     </button>
-                  </form>
+                  </div>
                 )}
 
                 {authError && (
-                  <p className="mt-2.5 text-xs font-semibold text-rose-700 bg-white border border-rose-200 rounded-xl px-3 py-2">
+                  <p className="text-xs font-semibold text-rose-700 bg-white border border-rose-200 rounded-xl px-3 py-2">
                     {authError}
                   </p>
                 )}
@@ -1386,16 +1185,10 @@ export default function App() {
                         · 🔥 {calculateDailyStreak(progress.activeDays)} өдөр
                       </span>
                     )}
-                    {progress.studentLogin ? (
-                      <span className="text-xs font-semibold text-emerald-800">
-                        · {progress.studentLogin}
+                    {progress.studentCode && (
+                      <span className="text-xs font-bold text-emerald-800 tabular-nums">
+                        · Нууц код: {progress.studentCode}
                       </span>
-                    ) : (
-                      progress.studentCode && (
-                        <span className="text-xs font-semibold text-emerald-800 tabular-nums">
-                          · Код: {progress.studentCode}
-                        </span>
-                      )
                     )}
                     <span className="hidden lg:inline-flex items-center gap-1 text-xs text-emerald-700">
                       <Sparkles className="w-3.5 h-3.5" />
@@ -1403,103 +1196,21 @@ export default function App() {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sound.playPop();
-                        setSetupIdentifierInput(progress.studentLogin || '');
-                        setSetupPasswordInput('');
-                        setSetupMessage(null);
-                        setIsSettingCredentials((prev) => !prev);
-                      }}
-                      className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer px-2.5 py-1.5 rounded-lg border ${
-                        !progress.hasStudentPassword
-                          ? 'bg-amber-100 border-amber-300 text-amber-950 hover:bg-amber-200'
-                          : 'bg-white border-emerald-200 text-emerald-800 hover:bg-emerald-50'
-                      }`}
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>
-                        {progress.hasStudentPassword
-                          ? 'Нууц үг солих'
-                          : 'Нэвтрэх нэр, нууц үг хийх'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleStudentSignOut}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 hover:text-rose-700 cursor-pointer shrink-0 bg-white px-2.5 py-1.5 rounded-lg border border-emerald-200"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Солих</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Inline Credential Setup Drawer for Logged-in Student */}
-                {isSettingCredentials && (
-                  <form
-                    onSubmit={handleSaveStudentCredentials}
-                    className="bg-white border-2 border-sky-200 rounded-2xl p-3.5 shadow-xs space-y-2.5 animate-pop"
+                  <button
+                    type="button"
+                    onClick={handleStudentSignOut}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 hover:text-rose-700 cursor-pointer shrink-0 bg-white px-3 py-1.5 rounded-lg border border-emerald-200"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-slate-800">
-                        🔑 Өөрийн нэвтрэх нэр (эсвэл утасны дугаар) ба нууц үг тохируулах
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsSettingCredentials(false)}
-                        className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
-                      >
-                        Хаах
-                      </button>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        maxLength={40}
-                        value={setupIdentifierInput}
-                        onChange={(e) => setSetupIdentifierInput(e.target.value)}
-                        placeholder="Нэвтрэх нэр эсвэл утас (ж.нь: 99112233)"
-                        className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:border-sky-400 focus:outline-none"
-                      />
-                      <input
-                        type="password"
-                        maxLength={64}
-                        value={setupPasswordInput}
-                        onChange={(e) => setSetupPasswordInput(e.target.value)}
-                        placeholder="Шинэ нууц үг (4+)"
-                        className="sm:w-44 min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:border-sky-400 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={setupSaving}
-                        className="px-4 min-h-[40px] rounded-xl bg-sky-500 text-white hover:bg-sky-600 font-display font-bold text-sm cursor-pointer whitespace-nowrap"
-                      >
-                        {setupSaving ? 'Хадгалж...' : 'Хадгалах'}
-                      </button>
-                    </div>
-                    {setupMessage && (
-                      <p
-                        className={`text-xs font-semibold px-3 py-1.5 rounded-lg ${
-                          setupMessage.type === 'success'
-                            ? 'bg-emerald-50 text-emerald-800'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}
-                      >
-                        {setupMessage.text}
-                      </p>
-                    )}
-                  </form>
-                )}
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Гарах / Солих</span>
+                  </button>
+                </div>
 
                 {issuedCodesBanner && (
                   <div className="bg-sky-50 border-2 border-sky-200 rounded-2xl px-4 py-2.5 text-xs sm:text-sm text-sky-950 flex flex-wrap items-center justify-between gap-2 animate-pop">
                     <span>
-                      🎉 Бүртгэл үүслээ! <strong>Сурагчийн код: {issuedCodesBanner.studentCode}</strong> ·{' '}
-                      <strong>Эцэг эхийн код: {issuedCodesBanner.parentCode}</strong> (Эцэг эхдээ өгөөрэй!)
+                      🎉 Чиний шинэ нууц код: <strong>{issuedCodesBanner.studentCode}</strong> (Дараа энэ кодоороо шууд орно!) ·{' '}
+                      <strong>Эцэг эхийн код: {issuedCodesBanner.parentCode}</strong>
                     </span>
                     <button
                       type="button"

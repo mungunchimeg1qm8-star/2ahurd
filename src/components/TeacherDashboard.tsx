@@ -144,6 +144,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   // Per-student credential edit state
   const [editingCredId, setEditingCredId] = useState<string | null>(null);
+  const [editStudentCode, setEditStudentCode] = useState<string>('');
   const [editStudentLogin, setEditStudentLogin] = useState<string>('');
   const [editStudentPw, setEditStudentPw] = useState<string>('');
   const [editParentLogin, setEditParentLogin] = useState<string>('');
@@ -621,8 +622,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             Authorization: `Bearer ${teacherToken}`,
           },
           body: JSON.stringify({
-            studentLogin: editStudentLogin,
-            studentPassword: editStudentPw,
+            studentCode: editStudentCode,
             parentLogin: editParentLogin,
             parentPassword: editParentPw,
           }),
@@ -648,12 +648,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       setStudents((prev) =>
         prev.map((item) => (item.id === studentId ? data.student! : item))
       );
-      setEditStudentPw('');
       setEditParentPw('');
       const missingPwParts: string[] = [];
-      if (data.student.studentLogin && !data.student.hasStudentPassword) {
-        missingPwParts.push('сурагчийн нууц үг');
-      }
       if (data.student.parentLogin && !data.student.hasParentPassword) {
         missingPwParts.push('эцэг эхийн нууц үг');
       }
@@ -661,8 +657,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         type: 'success',
         text:
           missingPwParts.length > 0
-            ? `Нэвтрэх нэр хадгалагдлаа! Нэвтрүүлдэг болгохын тулд ${missingPwParts.join(' болон ')} мөн тохируулаарай.`
-            : 'Нэвтрэх нэр болон нууц үг амжилттай хадгалагдлаа!',
+            ? `Хадгалагдлаа! Эцэг эхийг утас/нэрээр нэвтрүүлдэг болгохын тулд ${missingPwParts.join(' болон ')} мөн тохируулаарай.`
+            : 'Нууц код болон эцэг эхийн мэдээлэл амжилттай хадгалагдлаа!',
       });
     } catch {
       setCredFeedback({
@@ -3731,6 +3727,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                   setCredFeedback(null);
                                 } else {
                                   setEditingCredId(student.id);
+                                  setEditStudentCode(student.studentCode || '');
                                   setEditStudentLogin(student.studentLogin || '');
                                   setEditStudentPw('');
                                   setEditParentLogin(student.parentLogin || '');
@@ -3745,7 +3742,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                               }`}
                             >
                               <KeyRound className="w-3.5 h-3.5" />
-                              <span>Нэр / Нууц үг</span>
+                              <span>Нууц код / Эцэг эх</span>
                             </button>
 
                             <button
@@ -3838,59 +3835,31 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                             className="bg-white border-2 border-sky-200 rounded-2xl p-3.5 space-y-3 animate-pop"
                           >
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <div className="space-y-1.5">
+                              <div className="space-y-2">
                                 <div className="text-xs font-extrabold text-sky-900">
-                                  🎒 Сурагчийн нэвтрэх эрх{' '}
-                                  {student.hasStudentPassword && (
-                                    <span className="text-emerald-700 font-semibold">
-                                      (Нууц үгтэй)
-                                    </span>
-                                  )}
+                                  🎒 Сурагчийн нууц код (Нэвтрэх нэргүй шууд орно)
                                 </div>
-                                <input
-                                  type="text"
-                                  maxLength={40}
-                                  value={editStudentLogin}
-                                  onChange={(e) => setEditStudentLogin(e.target.value)}
-                                  placeholder="Нэвтрэх нэр эсвэл утас (ж.нь: anujin)"
-                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 focus:border-sky-400 focus:outline-none"
-                                />
-                                <input
-                                  type="password"
-                                  maxLength={64}
-                                  value={editStudentPw}
-                                  onChange={(e) => setEditStudentPw(e.target.value)}
-                                  placeholder={
-                                    student.hasStudentPassword
-                                      ? 'Шинэ нууц үг (солих бол бичнэ үү)'
-                                      : 'Нууц үг тохируулах (4+)'
-                                  }
-                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 focus:border-sky-400 focus:outline-none"
-                                />
-                                <div className="flex flex-wrap gap-1.5">
-                                  {editStudentLogin.trim().length >= 4 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        sound.playPop();
-                                        setEditStudentPw(editStudentLogin.trim());
-                                      }}
-                                      className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-[11px] font-bold text-sky-800 hover:bg-sky-100 cursor-pointer"
-                                    >
-                                      Нэртэй ижил
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      sound.playPop();
-                                      setEditStudentPw(student.studentCode);
-                                    }}
-                                    className="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer tabular-nums"
+                                <div className="flex items-center gap-2">
+                                  <label
+                                    htmlFor={`edit-code-${student.id}`}
+                                    className="text-[11px] font-bold text-slate-600 whitespace-nowrap"
                                   >
-                                    Код: {student.studentCode}
-                                  </button>
+                                    Нууц код:
+                                  </label>
+                                  <input
+                                    id={`edit-code-${student.id}`}
+                                    type="text"
+                                    inputMode="numeric"
+                                    maxLength={8}
+                                    value={editStudentCode}
+                                    onChange={(e) => setEditStudentCode(e.target.value)}
+                                    placeholder="4–8 оронтой тоо"
+                                    className="flex-1 min-h-[38px] px-3 rounded-xl border border-sky-300 bg-sky-50/40 font-display text-sm font-black tracking-wider text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none"
+                                  />
                                 </div>
+                                <p className="text-[11px] text-slate-500 leading-relaxed">
+                                  Сурагч нэвтрэх нэр бичихгүйгээр зөвхөн энэ 4–8 оронтой нууц кодоо оруулаад шууд нэвтэрнэ.
+                                </p>
                               </div>
 
                               <div className="space-y-1.5">
@@ -4249,13 +4218,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5">
-                      <div className="font-bold text-sky-800">🎒 Сурагч</div>
+                      <div className="font-bold text-sky-800">🎒 Сурагч (Нууц код)</div>
                       <div className="font-display text-base font-black text-slate-900 tabular-nums mt-0.5">
                         Код: {s.studentCode}
                       </div>
-                      {s.studentLogin && (
+                      {s.studentLogin ? (
                         <div className="text-[11px] text-slate-600 mt-0.5 truncate">
                           Нэр: {s.studentLogin}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-sky-700 mt-0.5">
+                          Нэвтрэх нэргүй шууд кодоор орно
                         </div>
                       )}
                     </div>

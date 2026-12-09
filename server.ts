@@ -524,6 +524,7 @@ function sanitizeName(raw: unknown): string {
 function normalizeLoginIdentifier(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw
+    .normalize('NFC')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\s+/g, '')
     .trim();
@@ -536,7 +537,7 @@ function normalizeLoginIdentifier(raw: unknown): string {
   if (/^\d{8}$/.test(strippedPhone)) {
     return strippedPhone;
   }
-  return trimmed.toLowerCase().slice(0, 40);
+  return trimmed.toLocaleLowerCase('mn').slice(0, 40);
 }
 
 function isValidLoginIdentifier(value: string): boolean {
@@ -999,16 +1000,16 @@ async function createApp() {
         return;
       }
 
-      const identifier = normalizeLoginIdentifier(req.body?.identifier);
+      const rawIdentifier = normalizeLoginIdentifier(req.body?.identifier);
       const password = sanitizePasswordInput(req.body?.password);
 
-      if (!isValidLoginIdentifier(identifier)) {
+      if (rawIdentifier && !isValidLoginIdentifier(rawIdentifier)) {
         res.status(400).json({
           error: 'Нэвтрэх нэр эсвэл утасны дугаар дор хаяж 2 тэмдэгттэй байна.',
         });
         return;
       }
-      if (!isValidPassword(password)) {
+      if (password && !isValidPassword(password)) {
         res.status(400).json({
           error: 'Нууц үг 4-өөс 64 тэмдэгттэй байх ёстой.',
         });
@@ -1016,14 +1017,18 @@ async function createApp() {
       }
 
       const store = await readStore();
-      const loginTaken = Object.values(store.students).some(
-        (s) => s.studentLogin === identifier
-      );
-      if (loginTaken) {
-        res.status(409).json({
-          error: 'Энэ нэвтрэх нэр эсвэл утасны дугаар бүртгэлтэй байна. Өөр нэр сонгох эсвэл нэвтэрнэ үү.',
-        });
-        return;
+      let assignedLogin: string | null = null;
+      if (rawIdentifier) {
+        const loginTaken = Object.values(store.students).some(
+          (s) => s.studentLogin === rawIdentifier
+        );
+        if (loginTaken) {
+          res.status(409).json({
+            error: 'Энэ нэвтрэх нэр эсвэл утасны дугаар бүртгэлтэй байна. Өөр нэр сонгох эсвэл нэвтэрнэ үү.',
+          });
+          return;
+        }
+        assignedLogin = rawIdentifier;
       }
 
       const now = new Date().toISOString();
@@ -1038,8 +1043,8 @@ async function createApp() {
         name,
         studentCode,
         parentCode,
-        studentLogin: identifier,
-        studentPasswordHash: hashSecret(password),
+        studentLogin: assignedLogin,
+        studentPasswordHash: password ? hashSecret(password) : null,
         parentLogin: null,
         parentPasswordHash: null,
         tokenHash: hashToken(studentToken),
@@ -1084,8 +1089,8 @@ async function createApp() {
         name,
         studentCode,
         parentCode,
-        studentLogin: identifier,
-        hasStudentPassword: true,
+        studentLogin: assignedLogin,
+        hasStudentPassword: Boolean(password),
       });
     } catch {
       res.status(500).json({ error: 'Мэдээлэл хадгалахад алдаа гарлаа.' });
@@ -1917,6 +1922,30 @@ async function createApp() {
         if (!student) {
           res.status(404).json({ error: 'Сурагч олдсонгүй.' });
           return;
+        }
+
+        if (typeof req.body?.studentCode === 'string') {
+          const nextCode = req.body.studentCode.trim();
+          if (nextCode && nextCode !== student.studentCode) {
+            if (!/^\d{4,8}$/.test(nextCode)) {
+              res.status(400).json({
+                error: 'Сурагчийн нууц код 4–8 оронтой тоо байх ёстой.',
+              });
+              return;
+            }
+            const codeDup = Object.values(store.students).find(
+              (s) =>
+                (s.id !== studentId && s.studentCode === nextCode) ||
+                s.parentCode === nextCode
+            );
+            if (codeDup) {
+              res.status(409).json({
+                error: `Энэ нууц код өөр сурагч (${codeDup.name}) дээр ашиглагдаж байна.`,
+              });
+              return;
+            }
+            student.studentCode = nextCode;
+          }
         }
 
         if (req.body?.studentLogin !== undefined) {
