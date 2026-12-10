@@ -55,6 +55,12 @@ interface ClassOverview {
     completedCount: number;
     wishNote?: string;
   }>;
+  rosterStudents?: Array<{
+    id: string;
+    name: string;
+    avatarId: string;
+    completedCount: number;
+  }>;
 }
 
 export default function App() {
@@ -79,6 +85,9 @@ export default function App() {
 
   // Student auth state: direct secret-code login (no username required) or quick name registration for a new code
   const [showQuickRegister, setShowQuickRegister] = useState<boolean>(false);
+  const [selectedRosterStudentId, setSelectedRosterStudentId] = useState<
+    string | null
+  >(null);
   const [studentCodeInput, setStudentCodeInput] = useState<string>('');
   const [nameInput, setNameInput] = useState<string>('');
   const [isEditingStudent, setIsEditingStudent] = useState<boolean>(
@@ -93,6 +102,7 @@ export default function App() {
   } | null>(null);
 
   const lastActivityRef = useRef<string>('');
+  const codeInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     sound.setMuted(progress.muted);
@@ -353,7 +363,12 @@ export default function App() {
       const res = await fetch('/api/student/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: cleaned }),
+        body: JSON.stringify({
+          code: cleaned,
+          ...(selectedRosterStudentId
+            ? { studentId: selectedRosterStudentId }
+            : {}),
+        }),
       });
       const data = (await res.json()) as {
         studentId?: string;
@@ -383,6 +398,7 @@ export default function App() {
         return;
       }
 
+      setSelectedRosterStudentId(null);
       applyStudentLoginResponse(data);
     } catch {
       setAuthError('Сервертэй холбогдож чадсангүй.');
@@ -535,6 +551,7 @@ export default function App() {
         isAssignedPractice?: boolean;
         taskKey?: string;
         taskLabel?: string;
+        wasFirstTry?: boolean;
       }
     ): boolean => {
       let newlyMastered = false;
@@ -641,7 +658,7 @@ export default function App() {
         }
 
         const nextMistakes = { ...prev.mistakeCounts };
-        if ((nextMistakes[factKey] || 0) > 0) {
+        if (detail?.wasFirstTry !== false && (nextMistakes[factKey] || 0) > 0) {
           nextMistakes[factKey] = nextMistakes[factKey] - 1;
           if (nextMistakes[factKey] <= 0) {
             delete nextMistakes[factKey];
@@ -713,6 +730,38 @@ export default function App() {
           activeDays: nextDays,
         };
         syncToServer(nextState, '', true);
+        return nextState;
+      });
+    },
+    [syncToServer]
+  );
+
+  const handleFixMistakeFact = useCallback(
+    (a: number, b: number) => {
+      const factKey = `${a}x${b}`;
+      const today = getTodayDateStr();
+      setProgress((prev) => {
+        const nextDays = prev.activeDays.includes(today)
+          ? prev.activeDays
+          : [...prev.activeDays, today].slice(-60);
+        const nextMistakes = { ...prev.mistakeCounts };
+        if ((nextMistakes[factKey] || 0) > 0) {
+          nextMistakes[factKey] = nextMistakes[factKey] - 1;
+          if (nextMistakes[factKey] <= 0) {
+            delete nextMistakes[factKey];
+          }
+        }
+        const nextState: StudentProgress = {
+          ...prev,
+          mistakeCounts: nextMistakes,
+          totalCorrectAnswers: prev.totalCorrectAnswers + 1,
+          activeDays: nextDays,
+        };
+        syncToServer(
+          nextState,
+          `🛠️ Алдсан бодлогоо засаж зөв бодлоо: ${a} × ${b}`,
+          true
+        );
         return nextState;
       });
     },
@@ -1080,15 +1129,83 @@ export default function App() {
                 </div>
 
                 {!showQuickRegister ? (
-                  <div className="space-y-2.5">
-                    <p className="text-xs font-bold text-amber-950/85">
-                      Нэвтрэх нэр бичих шаардлагагүй — багшаас өгсөн нууц кодоо оруулаад шууд нэвтэрнэ үү!
-                    </p>
+                  <div className="space-y-3">
+                    {classOverview?.rosterStudents &&
+                    classOverview.rosterStudents.length > 0 ? (
+                      <div className="bg-white/85 border border-amber-200 rounded-2xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-amber-950">
+                            🌟 Ангийн сурагчид ({classOverview.rosterStudents.length}) — Нэрээ дараад нууц кодоо оруулна уу:
+                          </span>
+                          {selectedRosterStudentId && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRosterStudentId(null)}
+                              className="text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
+                            >
+                              Сонголт цуцлах
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                          {classOverview.rosterStudents.map((st) => {
+                            const isSelected = selectedRosterStudentId === st.id;
+                            return (
+                              <button
+                                key={st.id}
+                                type="button"
+                                onClick={() => {
+                                  sound.playPop();
+                                  setAuthError('');
+                                  setSelectedRosterStudentId(
+                                    isSelected ? null : st.id
+                                  );
+                                  if (!isSelected) {
+                                    window.setTimeout(
+                                      () => codeInputRef.current?.focus(),
+                                      20
+                                    );
+                                  }
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-display font-bold transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-sky-500 border-sky-600 text-white shadow-xs'
+                                    : 'bg-white border-amber-200 text-slate-800 hover:bg-amber-100/70'
+                                }`}
+                              >
+                                <span aria-hidden="true">
+                                  {getAvatarById(st.avatarId).emoji}
+                                </span>
+                                <span>{st.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-xs font-bold text-amber-950/85">
+                        Багшаас өгсөн нууц кодоо оруулаад шууд нэвтэрнэ үү! (Багш самбараас нэрс оруулснаар ангийн нэрс энд харагдана.)
+                      </p>
+                    )}
+
+                    {(() => {
+                      const chosen = classOverview?.rosterStudents?.find(
+                        (s) => s.id === selectedRosterStudentId
+                      );
+                      return chosen ? (
+                        <p className="text-xs font-extrabold text-sky-900 bg-sky-50 border border-sky-200 rounded-xl px-3 py-1.5">
+                          Сонгосон сурагч: {getAvatarById(chosen.avatarId).emoji}{' '}
+                          {chosen.name} — одоо 4 оронтой нууц кодоо оруулаарай!
+                        </p>
+                      ) : null;
+                    })()}
+
                     <form
                       onSubmit={handleStudentCodeLogin}
                       className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
                     >
                       <input
+                        ref={codeInputRef}
                         type="text"
                         inputMode="numeric"
                         maxLength={8}
@@ -1112,6 +1229,7 @@ export default function App() {
                         onClick={() => {
                           sound.playPop();
                           setAuthError('');
+                          setSelectedRosterStudentId(null);
                           setShowQuickRegister(true);
                         }}
                         className="text-xs font-extrabold text-sky-800 hover:text-sky-950 hover:underline cursor-pointer"
@@ -1378,10 +1496,10 @@ export default function App() {
                 ) : (
                   <>
                     <div className="text-xs font-extrabold text-rose-700">
-                      🎯 Алдсан бодлогоо сэргээн давтах
+                      🛠️ Алдсан бодлогоо засаж бодох
                     </div>
                     <div className="font-display font-black text-sm sm:text-base text-slate-900">
-                      Хэцүү байсан үржвэрүүдээ хамтдаа бэхжүүлээрэй!
+                      Алдсан хүрдийн бодлогоо дахиж засаад сайн цээжлээрэй!
                     </div>
                   </>
                 )}
@@ -1403,9 +1521,9 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleStartPracticeSpecial('mistakes')}
-                    className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 border-b-[3px] text-rose-800 font-display font-extrabold text-xs sm:text-sm hover:bg-rose-100 cursor-pointer whitespace-nowrap tabular-nums"
+                    className="px-3.5 py-2 rounded-xl bg-rose-500 border-b-[3px] border-rose-700 text-white font-display font-extrabold text-xs sm:text-sm hover:bg-rose-600 cursor-pointer whitespace-nowrap tabular-nums"
                   >
-                    🎯 Хэцүү бодлого (
+                    🛠️ Алдаагаа засах (
                     {
                       Object.values(progress.mistakeCounts).filter((c) => c > 0)
                         .length
@@ -1538,6 +1656,8 @@ export default function App() {
             bestStreak={progress.quizBestStreak}
             onFinishQuiz={handleFinishQuiz}
             onRecordMistake={handleRecordQuizMistake}
+            onFixMistake={handleFixMistakeFact}
+            onPracticeAllMistakes={() => handleStartPracticeSpecial('mistakes')}
           />
         )}
       </main>
@@ -1605,6 +1725,7 @@ export default function App() {
             taskLabel: `🎓 ${a}-ийн хүрдний шалгалт`,
           });
         }}
+        onFixMistake={handleFixMistakeFact}
       />
     </div>
   );

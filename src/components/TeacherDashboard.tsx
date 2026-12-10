@@ -134,6 +134,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
+  const [hasLoadedStudents, setHasLoadedStudents] = useState<boolean>(false);
+  const [storageMode, setStorageMode] = useState<'postgres' | 'file' | null>(null);
+  const [backupBusy, setBackupBusy] = useState<boolean>(false);
+  const [backupFeedback, setBackupFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [fetchError, setFetchError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
@@ -238,8 +245,14 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     try {
       const res = await fetch('/api/teacher/status');
       if (res.ok) {
-        const data = (await res.json()) as { configured?: boolean };
+        const data = (await res.json()) as {
+          configured?: boolean;
+          storageMode?: 'postgres' | 'file';
+        };
         setIsConfigured(Boolean(data.configured));
+        if (data.storageMode === 'postgres' || data.storageMode === 'file') {
+          setStorageMode(data.storageMode);
+        }
       }
     } catch {
       setIsConfigured(true);
@@ -269,8 +282,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         students: StudentSummary[];
         dailyAssignment?: DailyAssignment | null;
         classStarGoal?: number;
+        storageMode?: 'postgres' | 'file';
       };
       setStudents(Array.isArray(data.students) ? data.students : []);
+      if (data.storageMode === 'postgres' || data.storageMode === 'file') {
+        setStorageMode(data.storageMode);
+      }
       if (data.dailyAssignment !== undefined) {
         setCurrentAssignment(data.dailyAssignment);
         setAssignTables(data.dailyAssignment?.tables || []);
@@ -283,8 +300,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       setFetchError('Сервертэй холбогдож чадсангүй.');
     } finally {
       setLoadingStudents(false);
+      setHasLoadedStudents(true);
     }
   }, [teacherToken, onSetTeacherToken]);
+
+  useEffect(() => {
+    if (!teacherToken) {
+      setHasLoadedStudents(false);
+      setStudents([]);
+      setFetchError('');
+    }
+  }, [teacherToken]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -376,10 +402,14 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       sound.playCorrect();
       if (Array.isArray(data.students)) {
         setStudents(data.students);
+        setHasLoadedStudents(true);
       }
       setRosterText('');
       const added = data.addedCount || 0;
       const skipped = data.skippedCount || 0;
+      if (added > 0) {
+        setShowAddRoster(false);
+      }
       setRosterFeedback({
         type: 'success',
         text:
@@ -397,6 +427,150 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       });
     } finally {
       setRosterSaving(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    if (!teacherToken) return;
+    sound.playPop();
+    setBackupFeedback(null);
+    setBackupBusy(true);
+    try {
+      const res = await fetch('/api/teacher/backup', {
+        headers: {
+          Authorization: `Bearer ${teacherToken}`,
+        },
+      });
+      if (res.status === 401) {
+        onSetTeacherToken(null);
+        setAuthError('Нэвтрэх хугацаа дууссан тул дахин нэвтэрнэ үү.');
+        return;
+      }
+      if (!res.ok) {
+        setBackupFeedback({
+          type: 'error',
+          text: 'Нөөц файл татахад алдаа гарлаа.',
+        });
+        return;
+      }
+      const payload = await res.json();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.download = `2a-angii-hurd-backup-${dateStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      sound.playCorrect();
+      setBackupFeedback({
+        type: 'success',
+        text: `${students.length} сурагчийн мэдээлэл ба кодтой нөөц файл татагдлаа.`,
+      });
+    } catch {
+      setBackupFeedback({
+        type: 'error',
+        text: 'Сервертэй холбогдоход алдаа гарлаа.',
+      });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreBackupFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !teacherToken) return;
+
+    setBackupFeedback(null);
+    setBackupBusy(true);
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as {
+        students?: unknown[];
+        dailyAssignment?: unknown;
+        classStarGoal?: unknown;
+      };
+      if (!parsed || !Array.isArray(parsed.students) || parsed.students.length === 0) {
+        setBackupFeedback({
+          type: 'error',
+          text: 'Энэ файлд сурагчийн жагсаалт олдсонгүй. Нөөц .json файлаа шалгана уу.',
+        });
+        return;
+      }
+
+      const res = await fetch('/api/teacher/backup/restore', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${teacherToken}`,
+        },
+        body: JSON.stringify({
+          students: parsed.students,
+          dailyAssignment: parsed.dailyAssignment,
+          classStarGoal: parsed.classStarGoal,
+        }),
+      });
+      const data = (await res.json()) as {
+        restoredCount?: number;
+        skippedCount?: number;
+        students?: StudentSummary[];
+        dailyAssignment?: DailyAssignment | null;
+        classStarGoal?: number;
+        error?: string;
+      };
+      if (res.status === 401) {
+        onSetTeacherToken(null);
+        setAuthError('Нэвтрэх хугацаа дууссан тул дахин нэвтэрнэ үү.');
+        return;
+      }
+      if (!res.ok) {
+        setBackupFeedback({
+          type: 'error',
+          text: data.error || 'Нөөц файлаас сэргээхэд алдаа гарлаа.',
+        });
+        return;
+      }
+
+      sound.playCorrect();
+      if (Array.isArray(data.students)) {
+        setStudents(data.students);
+        setHasLoadedStudents(true);
+      }
+      if (data.dailyAssignment !== undefined) {
+        setCurrentAssignment(data.dailyAssignment);
+        setAssignTables(data.dailyAssignment?.tables || []);
+        setAssignTitle(data.dailyAssignment?.title || '');
+      }
+      if (typeof data.classStarGoal === 'number') {
+        setClassStarGoalInput(data.classStarGoal);
+      }
+      const restored = data.restoredCount || 0;
+      const skipped = data.skippedCount || 0;
+      setShowAddRoster(false);
+      setBackupFeedback({
+        type: 'success',
+        text:
+          skipped > 0
+            ? `${restored} сурагч нөөцөөс сэргээгдлээ (${skipped} давхардсан нэр алгасав).`
+            : `${restored} сурагчийн мэдээлэл ба кодууд амжилттай сэргээгдлээ!`,
+      });
+      if (onRosterUpdated) {
+        onRosterUpdated();
+      }
+    } catch {
+      setBackupFeedback({
+        type: 'error',
+        text: 'Файл унших эсвэл сэргээхэд алдаа гарлаа. Зөв .json файл сонгоно уу.',
+      });
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -425,7 +599,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     .split(/[\r\n,;]+/)
     .map((s) =>
       s
+        .trim()
+        .replace(/^🌟\s*2а ангийн.*$/i, '')
+        .replace(/^https?:\/\/.*$/i, '')
         .replace(/^\s*\d+\s*[.)\-:\t]+\s*/, '')
+        .replace(/[|—\-]\s*Сурагчийн код\s*:.*$/i, '')
+        .replace(/[|—]\s*Эцэг эх\s*:.*$/i, '')
+        .replace(/\s*[,|\-–—\s]+\s*\d{4,8}$/, '')
         .replace(/\t+/g, ' ')
         .trim()
     )
@@ -1493,6 +1673,46 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
             </div>
 
+            {storageMode === 'file' && (
+              <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-950">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-display font-extrabold">
+                      Түр хадгалалтын горим идэвхтэй байна
+                    </p>
+                    <p className="text-xs text-amber-900/90 mt-0.5">
+                      Одоогоор байнгын өгөгдлийн сан (PostgreSQL `DATABASE_URL`) холбогдоогүй тул сервер хонох эсвэл шинэчлэгдэхэд оруулсан нэрс устана. Оруулсны дараа заавал нөөц файлаа татаж аваад, шаардлагатай үед буцаан сэргээгээрэй.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {students.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadBackup}
+                      disabled={backupBusy}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 text-slate-900 hover:bg-amber-300 font-display font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Нөөц татах (.json)</span>
+                    </button>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-amber-300 text-amber-950 hover:bg-amber-100 font-display font-extrabold text-xs cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Нөөцөөс сэргээх</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleRestoreBackupFile}
+                      disabled={backupBusy}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
             {fetchError && (
               <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl p-3.5">
                 {fetchError}
@@ -1501,29 +1721,78 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
             {activeTab === 'progress' && (
               <div className="space-y-5">
-                {loadingStudents && students.length === 0 ? (
+                {(!hasLoadedStudents || (loadingStudents && students.length === 0)) && !fetchError ? (
                   <div className="text-center py-10 text-slate-500 text-sm">
                     Сурагчдын ахицыг уншиж байна...
+                  </div>
+                ) : fetchError && students.length === 0 ? (
+                  <div className="text-center py-10 bg-rose-50/70 border border-rose-200 rounded-2xl px-4 space-y-3">
+                    <p className="font-display font-bold text-rose-900 text-base">
+                      Сурагчдын жагсаалтыг татаж чадсангүй
+                    </p>
+                    <p className="text-sm text-rose-700">
+                      Сервертэй холбогдох үед түр алдаа гарлаа. Дахин ачаалж шалгана уу.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        fetchStudents();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-white font-display font-extrabold text-sm cursor-pointer hover:bg-rose-700"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Дахин унших</span>
+                    </button>
                   </div>
                 ) : students.length === 0 ? (
                   <div className="text-center py-10 bg-slate-50 border border-slate-200 rounded-2xl px-4 space-y-3">
                     <p className="font-display font-bold text-slate-800 text-base">
                       Одоогоор сурагч нэмэгдээгүй байна
                     </p>
-                    <p className="text-sm text-slate-500">
-                      «Нэрс ба эрх олгох» хэсэгт орж ангийн сурагчдын нэрийг оруулна уу.
+                    <p className="text-sm text-slate-500 max-w-lg mx-auto">
+                      «Нэрс ба эрх олгох» хэсэгт орж ангийн сурагчдын нэрийг оруулах эсвэл өмнө нь хадгалсан нөөц файлаас сэргээнэ үү.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sound.playPop();
-                        setActiveTab('manage');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white font-display font-extrabold text-sm cursor-pointer hover:bg-sky-600"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>Сурагчдын нэрс оруулах</span>
-                    </button>
+                    {storageMode === 'file' && (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 max-w-lg mx-auto">
+                        Санамж: Одоо байнгын өгөгдлийн сан (PostgreSQL) холбогдоогүй байгаа тул сервер шинэчлэгдэх эсвэл амрах үед түр бүртгэл арилдаг. Нэрсээ оруулсны дараа нөөц (.json) файлаа хадгалж авч байгаарай.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playPop();
+                          setActiveTab('manage');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white font-display font-extrabold text-sm cursor-pointer hover:bg-sky-600"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>Сурагчдын нэрс оруулах</span>
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-display font-extrabold text-sm cursor-pointer hover:bg-slate-100">
+                        <Upload className="w-4 h-4" />
+                        <span>Нөөц файлаас сэргээх</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={handleRestoreBackupFile}
+                          disabled={backupBusy}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                    {backupFeedback && (
+                      <p
+                        className={`text-xs font-semibold px-3 py-2 rounded-xl border max-w-lg mx-auto ${
+                          backupFeedback.type === 'success'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        {backupFeedback.text}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -3186,7 +3455,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         htmlFor="bulk-roster-textarea"
                         className="text-xs font-semibold text-slate-700"
                       >
-                        Сурагчдын нэрийг хуулж тавих (дугаартай жагсаалт байсан ч болно):
+                        Сурагчдын нэрийг хуулж тавих (өмнөх кодыг нь хадгалах бол «Анужин 4821» гэх мэтээр хамт бичсэн ч болно):
                       </label>
                       <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-xs font-bold text-slate-700 hover:bg-amber-100 cursor-pointer">
                         <Upload className="w-3.5 h-3.5" />
@@ -3205,7 +3474,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       value={rosterText}
                       onChange={(e) => setRosterText(e.target.value)}
                       placeholder={
-                        '1. Анужин\n2. Бат-Эрдэнэ\n3. Тэмүүлэн\n4. Мишээл\n5. Хүслэн'
+                        '1. Анужин\n2. Бат-Эрдэнэ 4821 (хуучин кодтой нь оруулах бол)\n3. Тэмүүлэн\n4. Мишээл'
                       }
                       className="w-full p-3.5 rounded-xl border-2 border-amber-200 bg-white text-sm font-medium text-slate-900 focus:border-sky-400 focus:outline-none"
                     />
@@ -3244,6 +3513,57 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     </button>
                   </div>
                 </form>
+              )}
+            </section>
+
+            {/* Backup & Restore Class Data */}
+            <section className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900">
+                    💾 Ангийн нэрс ба кодын нөөц (.json)
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {storageMode === 'file'
+                      ? 'Одоогоор сервер түр санах ойд ажиллаж байгаа тул шинэчлэлтийн өмнө нөөц файлаа татаж хадгалаад дараа нь 1 товчоор сэргээгээрэй.'
+                      : 'Сурагчдын нэрс, 4 оронтой нууц код, од болон ахицыг нөөц файл болгон татаж эсвэл буцаан сэргээх боломжтой.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {students.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadBackup}
+                      disabled={backupBusy}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 font-display font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="w-4 h-4 text-sky-600" />
+                      <span>Нөөц татах</span>
+                    </button>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 font-display font-bold text-xs sm:text-sm cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    <span>{backupBusy ? 'Уншиж байна...' : 'Нөөцөөс сэргээх'}</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleRestoreBackupFile}
+                      disabled={backupBusy}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+              {backupFeedback && (
+                <p
+                  className={`mt-3 text-xs font-semibold px-3 py-2 rounded-xl border ${
+                    backupFeedback.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  {backupFeedback.text}
+                </p>
               )}
             </section>
 
@@ -3571,7 +3891,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </div>
 
             {/* Students List */}
-            {loadingStudents && students.length === 0 ? (
+            {(!hasLoadedStudents || (loadingStudents && students.length === 0)) && !fetchError ? (
               <div className="text-center py-10 text-slate-500 text-sm">
                 Сурагчдын мэдээллийг уншиж байна...
               </div>
@@ -3583,7 +3903,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     : 'Хайлтад тохирох сурагч олдсонгүй'}
                 </p>
                 <p className="text-sm text-slate-500">
-                  Дээрх хэсэгт ангийн хүүхдүүдийн нэрсийг оруулах эсвэл линкээ явуулна уу.
+                  Дээрх хэсэгт ангийн хүүхдүүдийн нэрсийг оруулах эсвэл нөөц файлаас сэргээнэ үү.
                 </p>
               </div>
             ) : (

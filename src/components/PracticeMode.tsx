@@ -45,6 +45,7 @@ interface PracticeModeProps {
       isAssignedPractice?: boolean;
       taskKey?: string;
       taskLabel?: string;
+      wasFirstTry?: boolean;
     }
   ) => boolean;
   onEarnStars: (
@@ -249,6 +250,16 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   const [status, setStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const [feedbackText, setFeedbackText] = useState<string>('');
   const [wrongPicks, setWrongPicks] = useState<Array<number | string>>([]);
+  const [hadWrongOnCurrent, setHadWrongOnCurrent] = useState<boolean>(false);
+  const [isCorrectionRetry, setIsCorrectionRetry] = useState<boolean>(
+    startingFilter === 'mistakes'
+  );
+  const [retryQueue, setRetryQueue] = useState<
+    Array<{ a: number; b: number; style: QuestionStyle; dueIn: number }>
+  >([]);
+  const retryQueueRef = useRef<
+    Array<{ a: number; b: number; style: QuestionStyle; dueIn: number }>
+  >([]);
   const [sessionCorrect, setSessionCorrect] = useState<number>(0);
   const [sessionStreak, setSessionStreak] = useState<number>(0);
   const [showVisualHint, setShowVisualHint] = useState<boolean>(false);
@@ -290,14 +301,40 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
       window.clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
-    const nextStyle = pickStyleForMission(mission, currentStyle);
+
+    // Tick down retryQueue and see if a missed fact is due for re-testing
+    const decrementedQueue = retryQueueRef.current.map((item) => ({
+      ...item,
+      dueIn: item.dueIn - 1,
+    }));
+    const dueIndex = decrementedQueue.findIndex((item) => item.dueIn <= 0);
+    let dueRetryItem: {
+      a: number;
+      b: number;
+      style: QuestionStyle;
+      dueIn: number;
+    } | null = null;
+    let remainingQueue = decrementedQueue;
+    if (dueIndex !== -1) {
+      dueRetryItem = decrementedQueue[dueIndex];
+      remainingQueue = decrementedQueue.filter((_, i) => i !== dueIndex);
+    }
+    retryQueueRef.current = remainingQueue;
+    setRetryQueue(remainingQueue);
+
+    const nextStyle = dueRetryItem
+      ? mission
+        ? pickStyleForMission(mission, currentStyle)
+        : dueRetryItem.style
+      : pickStyleForMission(mission, currentStyle);
     const sourceMistakes = overrideMistakes || mistakeCounts;
-    const forcedPair =
-      !mission && currentFilter === 'mistakes'
-        ? pickMistakePair(sourceMistakes, prevKey)
-        : null;
+    const forcedPair = dueRetryItem
+      ? { a: dueRetryItem.a, b: dueRetryItem.b }
+      : !mission && currentFilter === 'mistakes'
+      ? pickMistakePair(sourceMistakes, prevKey)
+      : null;
     const effectiveFilter =
-      !mission && currentFilter === 'mistakes' && !forcedPair
+      !dueRetryItem && !mission && currentFilter === 'mistakes' && !forcedPair
         ? 'core'
         : currentFilter;
     if (effectiveFilter !== currentFilter) {
@@ -314,6 +351,10 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     setStatus('idle');
     setFeedbackText('');
     setWrongPicks([]);
+    setHadWrongOnCurrent(false);
+    setIsCorrectionRetry(
+      Boolean(dueRetryItem) || (!mission && effectiveFilter === 'mistakes')
+    );
     setShowVisualHint(false);
     setNewlyMasteredTable(null);
   };
@@ -328,6 +369,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
 
   const handleSelectFilter = (nextFilter: TableFilter) => {
     sound.playPop();
+    retryQueueRef.current = [];
+    setRetryQueue([]);
     setActiveMission(null);
     setMissionProgress(0);
     setStarRewardBanner(null);
@@ -346,6 +389,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
 
   const handleStartMission = (mission: StarMission) => {
     sound.playPop();
+    retryQueueRef.current = [];
+    setRetryQueue([]);
     setActiveMission(mission);
     setMissionProgress(0);
     setStarRewardBanner(null);
@@ -354,12 +399,16 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
 
   const recordCorrectSuccess = () => {
     sound.playCorrect();
-    const praise =
-      PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
+    const wasFirstTry = !hadWrongOnCurrent;
+    const praise = !wasFirstTry
+      ? 'Зөв хариуг оллоо! Удахгүй дахин шалгаж засна шүү!'
+      : isCorrectionRetry || filter === 'mistakes'
+      ? '🛠️ Зүйтэй! Алдсан бодлогоо амжилттай заслаа!'
+      : PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
     setStatus('correct');
     setFeedbackText(praise);
     setSessionCorrect((c) => c + 1);
-    setSessionStreak((s) => s + 1);
+    setSessionStreak((s) => (wasFirstTry ? s + 1 : s));
 
     const isAssigned = Boolean(
       dailyAssignment &&
@@ -369,6 +418,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     );
     const justMastered = onRecordAnswer(problem.a, problem.b, true, {
       isAssignedPractice: isAssigned,
+      wasFirstTry,
     });
     if (justMastered) {
       setNewlyMasteredTable(problem.a);
@@ -376,12 +426,17 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
 
     const factKey = `${problem.a}x${problem.b}`;
     const updatedMistakesPreview = { ...mistakeCounts };
-    if ((updatedMistakesPreview[factKey] || 0) > 0) {
+    if (wasFirstTry && (updatedMistakesPreview[factKey] || 0) > 0) {
       updatedMistakesPreview[factKey] = updatedMistakesPreview[factKey] - 1;
       if (updatedMistakesPreview[factKey] <= 0) {
         delete updatedMistakesPreview[factKey];
       }
     }
+    const clearedAllMistakes =
+      wasFirstTry &&
+      filter === 'mistakes' &&
+      Object.keys(updatedMistakesPreview).length === 0 &&
+      retryQueueRef.current.length === 0;
 
     if (activeMission) {
       const nextStep = missionProgress + 1;
@@ -400,6 +455,13 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
       } else {
         setMissionProgress(nextStep);
       }
+    } else if (clearedAllMistakes) {
+      sound.playCelebrate();
+      onEarnStars(1, 'Бүх алдсан бодлогоо амжилттай засаж дууслаа');
+      setStarRewardBanner({
+        stars: 1,
+        text: '🎉 Баяр хүргэе! Бүх алдсан бодлогоо амжилттай засаж +1 ⭐ авлаа!',
+      });
     } else {
       const nextFree = freeStarCounter + 1;
       if (nextFree >= 5) {
@@ -433,6 +495,30 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     setStatus('wrong');
     setFeedbackText(ENCOURAGE_MESSAGE);
     setSessionStreak(0);
+    if (!hadWrongOnCurrent) {
+      setHadWrongOnCurrent(true);
+      if (
+        problem.style === 'product' ||
+        problem.style === 'missing' ||
+        problem.style === 'division'
+      ) {
+        setShowVisualHint(true);
+      }
+      const existingIdx = retryQueueRef.current.findIndex(
+        (item) => item.a === problem.a && item.b === problem.b
+      );
+      const nextQueue =
+        existingIdx >= 0
+          ? retryQueueRef.current.map((item, idx) =>
+              idx === existingIdx ? { ...item, dueIn: 2 } : item
+            )
+          : [
+              ...retryQueueRef.current,
+              { a: problem.a, b: problem.b, style: problem.style, dueIn: 2 },
+            ].slice(-10);
+      retryQueueRef.current = nextQueue;
+      setRetryQueue(nextQueue);
+    }
     if (!wrongPicks.includes(picked)) {
       setWrongPicks((prev) => [...prev, picked]);
     }
@@ -630,6 +716,14 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
             <span className="font-semibold text-orange-600">
               Дараалсан: {sessionStreak} 🔥
             </span>
+            {retryQueue.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-bold text-rose-700">
+                  🛠️ Дахин засах: {retryQueue.length}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -684,7 +778,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                     : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
                 }`}
               >
-                🎯 Хэцүү бодлого ({activeMistakeEntries.length})
+                🛠️ Алдаагаа засах ({activeMistakeEntries.length})
               </button>
             )}
           </div>
@@ -865,6 +959,11 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
         </div>
 
         <div className="p-6 sm:p-8">
+          {isCorrectionRetry && (
+            <div className="mb-4 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-center text-xs sm:text-sm font-display font-extrabold text-amber-950">
+              🛠️ Алдсан бодлогоо засаж бодох дасгал — Энэ удаа анхны оролдлогоор зөв бодоорой!
+            </div>
+          )}
           {/* Equation Box */}
           <div
             key={`${problem.a}x${problem.b}-${problem.style}-${problem.rightA}x${problem.rightB}`}
@@ -1004,9 +1103,18 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                 </div>
               )}
               {status === 'wrong' && (
-                <p className="font-display text-lg sm:text-xl font-bold text-rose-700">
-                  {feedbackText}
-                </p>
+                <div className="space-y-1.5 text-center">
+                  <p className="font-display text-lg sm:text-xl font-bold text-rose-700">
+                    {feedbackText}
+                  </p>
+                  <p className="text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 inline-block">
+                    {problem.style === 'division'
+                      ? `💡 Санамж: ${problem.a} × ? = ${problem.answer} гэж бодоод олоорой!`
+                      : problem.style === 'compare'
+                      ? `💡 Санамж: ${problem.a} × ${problem.b} ба ${problem.rightA} × ${problem.rightB} хоёрыг тус тус бодоод жишээрэй.`
+                      : `💡 Санамж: ${problem.a} × ${problem.b} = ${Array.from({ length: problem.a }, () => problem.b).join(' + ')}`}
+                  </p>
+                </div>
               )}
               {status === 'idle' && (
                 <p className="text-sm sm:text-base text-slate-500">

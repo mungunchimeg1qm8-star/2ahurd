@@ -25,20 +25,38 @@ interface QuizModeProps {
     given?: number,
     expected?: number
   ) => void;
+  onFixMistake?: (a: number, b: number) => void;
+  onPracticeAllMistakes?: () => void;
 }
 
 type Difficulty = 'easy' | 'medium' | 'all';
 
 const QUIZ_DURATION = 60;
 
+interface MissedQuizItem {
+  a: number;
+  b: number;
+  answer: number;
+  wrongGiven: number;
+}
+
+interface FixQuizQuestion {
+  a: number;
+  b: number;
+  answer: number;
+  choices: number[];
+}
+
 export const QuizMode: React.FC<QuizModeProps> = ({
   highScore,
   bestStreak,
   onFinishQuiz,
   onRecordMistake,
+  onFixMistake,
+  onPracticeAllMistakes,
 }) => {
   const [subMode, setSubMode] = useState<'solo' | 'duel'>('solo');
-  const [phase, setPhase] = useState<'ready' | 'playing' | 'finished'>('ready');
+  const [phase, setPhase] = useState<'ready' | 'playing' | 'fixing' | 'finished'>('ready');
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
   const [timeLeft, setTimeLeft] = useState<number>(QUIZ_DURATION);
   const [score, setScore] = useState<number>(0);
@@ -48,6 +66,13 @@ export const QuizMode: React.FC<QuizModeProps> = ({
   const [wrongPicks, setWrongPicks] = useState<number[]>([]);
   const [flashState, setFlashState] = useState<'none' | 'correct' | 'wrong'>('none');
   const [isNewHighScore, setIsNewHighScore] = useState<boolean>(false);
+  const [missedQuestions, setMissedQuestions] = useState<MissedQuizItem[]>([]);
+  const [fixQueue, setFixQueue] = useState<FixQuizQuestion[]>([]);
+  const [fixWrongPicks, setFixWrongPicks] = useState<number[]>([]);
+  const [fixHadWrong, setFixHadWrong] = useState<boolean>(false);
+  const [fixFlash, setFixFlash] = useState<'none' | 'correct' | 'wrong'>('none');
+  const [fixNotice, setFixNotice] = useState<string>('');
+  const [fixedAllInRound, setFixedAllInRound] = useState<boolean>(false);
 
   const [question, setQuestion] = useState(() => getRandomQuestion(CORE_TABLES));
   const [choices, setChoices] = useState<number[]>(() =>
@@ -82,6 +107,13 @@ export const QuizMode: React.FC<QuizModeProps> = ({
     setWrongPicks([]);
     setFlashState('none');
     setIsNewHighScore(false);
+    setMissedQuestions([]);
+    setFixQueue([]);
+    setFixWrongPicks([]);
+    setFixHadWrong(false);
+    setFixFlash('none');
+    setFixNotice('');
+    setFixedAllInRound(false);
     setTimeLeft(QUIZ_DURATION);
     scoreRef.current = 0;
     maxStreakRef.current = 0;
@@ -154,6 +186,20 @@ export const QuizMode: React.FC<QuizModeProps> = ({
       sound.playWrong();
       setStreak(0);
       setWrongPicks((prev) => [...prev, val]);
+      setMissedQuestions((prev) => {
+        if (prev.some((m) => m.a === question.a && m.b === question.b)) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            a: question.a,
+            b: question.b,
+            answer: question.answer,
+            wrongGiven: val,
+          },
+        ];
+      });
       setFlashState('wrong');
       onRecordMistake?.(question.a, question.b, val, question.answer);
       window.setTimeout(() => {
@@ -162,14 +208,92 @@ export const QuizMode: React.FC<QuizModeProps> = ({
     }
   };
 
-  // Keyboard shortcuts 1-4 during active play
+  const startFixingMistakes = () => {
+    if (missedQuestions.length === 0) return;
+    sound.playPop();
+    setFixQueue(
+      missedQuestions.map((m) => ({
+        a: m.a,
+        b: m.b,
+        answer: m.answer,
+        choices: generateChoices(m.a, m.b),
+      }))
+    );
+    setFixWrongPicks([]);
+    setFixHadWrong(false);
+    setFixFlash('none');
+    setFixNotice('');
+    setPhase('fixing');
+  };
+
+  const currentFixQ = fixQueue[0];
+
+  const handleFixAnswer = (val: number) => {
+    if (phase !== 'fixing' || !currentFixQ) return;
+    if (fixWrongPicks.includes(val) || fixFlash === 'correct') return;
+
+    if (val === currentFixQ.answer) {
+      sound.playCorrect();
+      setFixFlash('correct');
+      const wasClean = !fixHadWrong;
+      if (wasClean) {
+        onFixMistake?.(currentFixQ.a, currentFixQ.b);
+        setFixNotice('🛠️ Зүйтэй! Анхны оролдлогоор зөв заслаа!');
+      } else {
+        setFixNotice(
+          'Зөв хариуг оллоо! Одоо эхний оролдлогоор дахин нэг баталгаажуулъя!'
+        );
+      }
+      window.setTimeout(() => {
+        setFixFlash('none');
+        setFixWrongPicks([]);
+        setFixHadWrong(false);
+        setFixNotice('');
+        if (wasClean) {
+          if (fixQueue.length <= 1) {
+            sound.playCelebrate();
+            setFixQueue([]);
+            setFixedAllInRound(true);
+            setPhase('finished');
+          } else {
+            const rest = fixQueue.slice(1).map((item, idx) =>
+              idx === 0
+                ? { ...item, choices: generateChoices(item.a, item.b) }
+                : item
+            );
+            setFixQueue(rest);
+          }
+        } else {
+          const refreshed = {
+            ...currentFixQ,
+            choices: generateChoices(currentFixQ.a, currentFixQ.b),
+          };
+          setFixQueue([...fixQueue.slice(1), refreshed]);
+        }
+      }, 650);
+    } else {
+      sound.playWrong();
+      setFixHadWrong(true);
+      setFixWrongPicks((prev) => [...prev, val]);
+      setFixFlash('wrong');
+      window.setTimeout(() => setFixFlash('none'), 260);
+    }
+  };
+
+  // Keyboard shortcuts 1-4 during active play or mistake fixing
   useEffect(() => {
-    if (phase !== 'playing') return;
+    if (phase !== 'playing' && phase !== 'fixing') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key >= '1' && e.key <= '4') {
         const idx = Number(e.key) - 1;
-        if (choices[idx] !== undefined) {
+        if (phase === 'playing' && choices[idx] !== undefined) {
           handleAnswer(choices[idx]);
+        } else if (
+          phase === 'fixing' &&
+          currentFixQ &&
+          currentFixQ.choices[idx] !== undefined
+        ) {
+          handleFixAnswer(currentFixQ.choices[idx]);
         }
       }
     };
@@ -380,6 +504,42 @@ export const QuizMode: React.FC<QuizModeProps> = ({
           </div>
         </div>
 
+        {missedQuestions.length > 0 && !fixedAllInRound && (
+          <div className="mb-6 bg-rose-50 border border-rose-200 rounded-2xl p-4 text-left space-y-3">
+            <div className="text-xs sm:text-sm font-display font-extrabold text-rose-900">
+              Энэ үед алдсан бодлогууд ({missedQuestions.length}):
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs sm:text-sm tabular-nums">
+              {missedQuestions.map((m) => (
+                <div
+                  key={`${m.a}x${m.b}`}
+                  className="bg-white border border-rose-100 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2"
+                >
+                  <span className="font-display font-black text-slate-900">
+                    {m.a} × {m.b} = {m.answer}
+                  </span>
+                  <span className="text-[11px] text-rose-600 font-semibold">
+                    ({m.wrongGiven})
+                  </span>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={startFixingMistakes}
+              className="w-full py-3 px-4 rounded-xl bg-rose-500 border-b-[3px] border-rose-700 text-white font-display font-extrabold text-sm hover:bg-rose-600 cursor-pointer"
+            >
+              🛠️ Алдсан {missedQuestions.length} бодлогоо засаж бодох
+            </button>
+          </div>
+        )}
+
+        {fixedAllInRound && (
+          <div className="mb-6 bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 text-xs sm:text-sm font-display font-extrabold text-emerald-900">
+            🎉 Алдсан бүх бодлогоо амжилттай засаж дууслаа!
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
           <button
             type="button"
@@ -398,6 +558,98 @@ export const QuizMode: React.FC<QuizModeProps> = ({
             className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-slate-100 text-slate-700 font-display font-bold text-base hover:bg-slate-200 transition-colors cursor-pointer"
           >
             Түвшин солих
+          </button>
+          {onPracticeAllMistakes && missedQuestions.length > 0 && !fixedAllInRound && (
+            <button
+              type="button"
+              onClick={onPracticeAllMistakes}
+              className="w-full sm:w-auto px-5 py-3.5 rounded-2xl bg-amber-100 text-amber-950 font-display font-bold text-sm hover:bg-amber-200 transition-colors cursor-pointer"
+            >
+              Дасгалаар давтах →
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  if (phase === 'fixing' && currentFixQ) {
+    return (
+      <section className="max-w-2xl mx-auto bg-white rounded-3xl border border-amber-200 p-5 sm:p-7 shadow-sm space-y-5 animate-pop">
+        <div className="flex items-center justify-between gap-3 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-xs sm:text-sm font-display font-extrabold text-amber-950">
+          <span>🛠️ Алдсан бодлогоо засаж давтах</span>
+          <span className="tabular-nums">Үлдсэн: {fixQueue.length}</span>
+        </div>
+
+        <div
+          className={`rounded-3xl border-2 p-7 sm:p-9 text-center transition-colors ${
+            fixFlash === 'correct'
+              ? 'bg-emerald-50 border-emerald-300'
+              : fixFlash === 'wrong'
+              ? 'bg-rose-50 border-rose-200 animate-shake'
+              : 'bg-sky-50/70 border-sky-200'
+          }`}
+        >
+          <div className="font-display text-5xl sm:text-6xl font-black text-slate-900 tabular-nums">
+            {currentFixQ.a} × {currentFixQ.b} ={' '}
+            <span className="text-sky-600">
+              {fixFlash === 'correct' ? currentFixQ.answer : '?'}
+            </span>
+          </div>
+          {(fixHadWrong || fixWrongPicks.length > 0) && (
+            <p className="mt-3 text-xs sm:text-sm font-bold text-amber-900">
+              💡 Санамж: {currentFixQ.a} × {currentFixQ.b} ={' '}
+              {Array.from(
+                { length: currentFixQ.a },
+                () => currentFixQ.b
+              ).join(' + ')}
+            </p>
+          )}
+          {fixNotice && (
+            <p className="mt-2 text-sm font-display font-extrabold text-emerald-700">
+              {fixNotice}
+            </p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3.5">
+          {currentFixQ.choices.map((choice, idx) => {
+            const isWrong = fixWrongPicks.includes(choice);
+            const isRight =
+              fixFlash === 'correct' && choice === currentFixQ.answer;
+            return (
+              <button
+                key={`quiz-fix-${currentFixQ.a}x${currentFixQ.b}-${choice}`}
+                type="button"
+                disabled={isWrong || fixFlash === 'correct'}
+                onClick={() => handleFixAnswer(choice)}
+                className={`relative min-h-[72px] rounded-2xl border-2 font-display text-3xl font-black tabular-nums transition-all duration-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                  isRight
+                    ? 'bg-emerald-500 border-emerald-700 text-white'
+                    : isWrong
+                    ? 'bg-rose-50 border-rose-200 text-rose-300 cursor-not-allowed'
+                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-sky-50 hover:border-sky-300 active:scale-[0.98]'
+                }`}
+              >
+                <span className="absolute top-2 left-3 text-xs font-semibold text-slate-400">
+                  {idx + 1}
+                </span>
+                {choice}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => {
+              sound.playPop();
+              setPhase('finished');
+            }}
+            className="text-sm font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+          >
+            Дүн рүү буцах
           </button>
         </div>
       </section>

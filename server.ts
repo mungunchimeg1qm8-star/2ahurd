@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
@@ -194,6 +195,16 @@ interface ClassroomStore {
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
+let storeMutationQueue: Promise<void> = Promise.resolve();
+
+function withStoreMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = storeMutationQueue.then(fn, fn);
+  storeMutationQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 
 // In-memory rate limit tracker for login attempts
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -353,32 +364,31 @@ function emptyStore(): ClassroomStore {
 
 async function readStore(): Promise<ClassroomStore> {
   if (pgPool) {
-    try {
-      await ensurePgSchema();
-      const result = await pgPool.query<{ payload: Partial<ClassroomStore> }>(
-        'SELECT payload FROM classroom_state WHERE id = $1',
-        ['classroom_store']
-      );
-      if (result.rows.length > 0 && result.rows[0].payload) {
-        const { store, mutated } = normalizeStore(result.rows[0].payload);
-        if (mutated) {
-          await writeStore(store);
-        }
-        return store;
-      }
-
-      // Optional one-time migration if classroom.json exists when PostgreSQL is brand new
-      try {
-        const raw = await fs.readFile(DB_FILE, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<ClassroomStore>;
-        const { store } = normalizeStore(parsed);
+    await ensurePgSchema();
+    const result = await pgPool.query<{ payload: Partial<ClassroomStore> }>(
+      'SELECT payload FROM classroom_state WHERE id = $1',
+      ['classroom_store']
+    );
+    if (result.rows.length > 0 && result.rows[0].payload) {
+      const { store, mutated } = normalizeStore(result.rows[0].payload);
+      if (mutated) {
         await writeStore(store);
-        return store;
-      } catch {
+      }
+      return store;
+    }
+
+    // Optional one-time migration if classroom.json exists when PostgreSQL is brand new
+    try {
+      const raw = await fs.readFile(DB_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<ClassroomStore>;
+      const { store } = normalizeStore(parsed);
+      await writeStore(store);
+      return store;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
         return emptyStore();
       }
-    } catch {
-      return emptyStore();
+      throw err;
     }
   }
 
@@ -391,8 +401,11 @@ async function readStore(): Promise<ClassroomStore> {
       await writeStore(store);
     }
     return store;
-  } catch {
-    return emptyStore();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return emptyStore();
+    }
+    throw err;
   }
 }
 
@@ -831,7 +844,7 @@ async function createApp() {
   await resolvePersistentSigningSecret();
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, storage: pgPool ? 'postgres' : 'file' });
@@ -864,12 +877,22 @@ async function createApp() {
           wishNote: s.wishNote || '',
         }));
 
+      const rosterStudents = [...allStudents]
+        .sort((a, b) => a.name.localeCompare(b.name, 'mn'))
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          avatarId: s.avatarId || 'owl',
+          completedCount: s.completedTables.length,
+        }));
+
       res.json({
         dailyAssignment: store.dailyAssignment,
         classStarGoal: store.classStarGoal || 500,
         classTotalStars,
         totalStudents: allStudents.length,
         topStudents,
+        rosterStudents,
       });
     } catch {
       res.status(500).json({ error: 'Ангийн мэдээлэл уншихад алдаа гарлаа.' });
@@ -919,12 +942,20 @@ async function createApp() {
           res.status(400).json({ error: 'Сурагчийн 4 оронтой кодоо зөв оруулна уу.' });
           return;
         }
+        const selectedStudentId =
+          typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
         student = Object.values(store.students).find(
           (s) => s.studentCode === code
         );
         if (!student) {
           res.status(401).json({
             error: 'Сурагчийн код олдсонгүй. Багшаасаа кодоо шалгаарай.',
+          });
+          return;
+        }
+        if (selectedStudentId && student.id !== selectedStudentId) {
+          res.status(401).json({
+            error: 'Энэ нууц код сонгосон сурагчийнх биш байна. Нэр эсвэл кодоо шалгана уу.',
           });
           return;
         }
@@ -1016,82 +1047,92 @@ async function createApp() {
         return;
       }
 
-      const store = await readStore();
-      let assignedLogin: string | null = null;
-      if (rawIdentifier) {
-        const loginTaken = Object.values(store.students).some(
-          (s) => s.studentLogin === rawIdentifier
-        );
-        if (loginTaken) {
-          res.status(409).json({
-            error: 'Энэ нэвтрэх нэр эсвэл утасны дугаар бүртгэлтэй байна. Өөр нэр сонгох эсвэл нэвтэрнэ үү.',
-          });
-          return;
+      const result = await withStoreMutation(async () => {
+        const store = await readStore();
+        let assignedLogin: string | null = null;
+        if (rawIdentifier) {
+          const loginTaken = Object.values(store.students).some(
+            (s) => s.studentLogin === rawIdentifier
+          );
+          if (loginTaken) {
+            return {
+              conflict:
+                'Энэ нэвтрэх нэр эсвэл утасны дугаар бүртгэлтэй байна. Өөр нэр сонгох эсвэл нэвтэрнэ үү.',
+            };
+          }
+          assignedLogin = rawIdentifier;
         }
-        assignedLogin = rawIdentifier;
-      }
 
-      const now = new Date().toISOString();
-      const used = collectUsedCodes(store);
-      const studentId = crypto.randomUUID();
-      const studentToken = crypto.randomBytes(24).toString('hex');
-      const studentCode = generateUniqueDigits(4, used);
-      const parentCode = generateUniqueDigits(5, used);
+        const now = new Date().toISOString();
+        const used = collectUsedCodes(store);
+        const studentId = crypto.randomUUID();
+        const studentToken = crypto.randomBytes(24).toString('hex');
+        const studentCode = generateUniqueDigits(4, used);
+        const parentCode = generateUniqueDigits(5, used);
 
-      store.students[studentId] = {
-        id: studentId,
-        name,
-        studentCode,
-        parentCode,
-        studentLogin: assignedLogin,
-        studentPasswordHash: password ? hashSecret(password) : null,
-        parentLogin: null,
-        parentPasswordHash: null,
-        tokenHash: hashToken(studentToken),
-        avatarId: 'owl',
-        completedTables: [],
-        verifiedTables: [],
-        tableCorrectCounts: {},
-        missionCompletions: {},
-        mistakeCounts: {},
-        mistakeHistory: {},
-        taskMistakeCounts: {},
-        recentMistakes: [],
-        assignmentProgress: null,
-        activeDays: [],
-        quizHighScore: 0,
-        quizBestStreak: 0,
-        quizBestStars: 0,
-        totalCorrectAnswers: 0,
-        earnedStars: 0,
-        teacherStars: 0,
-        parentStars: 0,
-        totalStarsEarned: 0,
-        starGifts: [],
-        wishNote: '',
-        gamesPlayed: 0,
-        lastActivity: 'Шинээр бүртгэгдлээ',
-        recentActivities: [
-          {
-            id: crypto.randomUUID(),
-            text: 'Шинээр бүртгэгдэж эхэллээ',
-            timestamp: now,
+        store.students[studentId] = {
+          id: studentId,
+          name,
+          studentCode,
+          parentCode,
+          studentLogin: assignedLogin,
+          studentPasswordHash: password ? hashSecret(password) : null,
+          parentLogin: null,
+          parentPasswordHash: null,
+          tokenHash: hashToken(studentToken),
+          avatarId: 'owl',
+          completedTables: [],
+          verifiedTables: [],
+          tableCorrectCounts: {},
+          missionCompletions: {},
+          mistakeCounts: {},
+          mistakeHistory: {},
+          taskMistakeCounts: {},
+          recentMistakes: [],
+          assignmentProgress: null,
+          activeDays: [],
+          quizHighScore: 0,
+          quizBestStreak: 0,
+          quizBestStars: 0,
+          totalCorrectAnswers: 0,
+          earnedStars: 0,
+          teacherStars: 0,
+          parentStars: 0,
+          totalStarsEarned: 0,
+          starGifts: [],
+          wishNote: '',
+          gamesPlayed: 0,
+          lastActivity: 'Шинээр бүртгэгдлээ',
+          recentActivities: [
+            {
+              id: crypto.randomUUID(),
+              text: 'Шинээр бүртгэгдэж эхэллээ',
+              timestamp: now,
+            },
+          ],
+          updatedAt: now,
+          createdAt: now,
+        };
+
+        await writeStore(store);
+        return {
+          payload: {
+            studentId,
+            studentToken,
+            name,
+            studentCode,
+            parentCode,
+            studentLogin: assignedLogin,
+            hasStudentPassword: Boolean(password),
           },
-        ],
-        updatedAt: now,
-        createdAt: now,
-      };
-
-      await writeStore(store);
-      res.status(201).json({
-        studentId,
-        studentToken,
-        name,
-        studentCode,
-        parentCode,
-        studentLogin: assignedLogin,
-        hasStudentPassword: Boolean(password),
+        };
       });
+
+      if ('conflict' in result) {
+        res.status(409).json({ error: result.conflict });
+        return;
+      }
+      res.status(201).json(result.payload);
     } catch {
       res.status(500).json({ error: 'Мэдээлэл хадгалахад алдаа гарлаа.' });
     }
@@ -1175,11 +1216,11 @@ async function createApp() {
         return;
       }
 
+      const syncResult = await withStoreMutation(async () => {
       const store = await readStore();
       const student = store.students[studentId];
       if (!student || student.tokenHash !== hashToken(studentToken)) {
-        res.status(401).json({ error: 'Сурагчийн эрх таарахгүй байна.' });
-        return;
+        return { unauthorized: true as const };
       }
 
       const now = new Date().toISOString();
@@ -1356,25 +1397,35 @@ async function createApp() {
       }
 
       await writeStore(store);
-      res.json({
-        ok: true,
-        updatedAt: now,
-        avatarId: student.avatarId || 'owl',
-        verifiedTables: student.verifiedTables || [],
-        missionCompletions: student.missionCompletions,
-        mistakeCounts: student.mistakeCounts || {},
-        mistakeHistory: student.mistakeHistory || {},
-        taskMistakeCounts: student.taskMistakeCounts || {},
-        recentMistakes: student.recentMistakes || [],
-        assignmentProgress: student.assignmentProgress || null,
-        activeDays: student.activeDays || [],
-        earnedStars: student.earnedStars,
-        teacherStars: student.teacherStars,
-        parentStars: student.parentStars,
-        totalStarsEarned: student.totalStarsEarned,
-        starGifts: student.starGifts,
-        wishNote: student.wishNote || '',
+      return {
+        unauthorized: false as const,
+        payload: {
+          ok: true,
+          updatedAt: now,
+          avatarId: student.avatarId || 'owl',
+          verifiedTables: student.verifiedTables || [],
+          missionCompletions: student.missionCompletions,
+          mistakeCounts: student.mistakeCounts || {},
+          mistakeHistory: student.mistakeHistory || {},
+          taskMistakeCounts: student.taskMistakeCounts || {},
+          recentMistakes: student.recentMistakes || [],
+          assignmentProgress: student.assignmentProgress || null,
+          activeDays: student.activeDays || [],
+          earnedStars: student.earnedStars,
+          teacherStars: student.teacherStars,
+          parentStars: student.parentStars,
+          totalStarsEarned: student.totalStarsEarned,
+          starGifts: student.starGifts,
+          wishNote: student.wishNote || '',
+        },
+      };
       });
+
+      if (syncResult.unauthorized) {
+        res.status(401).json({ error: 'Сурагчийн эрх таарахгүй байна.' });
+        return;
+      }
+      res.json(syncResult.payload);
     } catch {
       res.status(500).json({ error: 'Явц хадгалахад алдаа гарлаа.' });
     }
@@ -1629,7 +1680,10 @@ async function createApp() {
       const store = await readStore();
       const configured =
         envPasscode.length > 0 || Boolean(store.teacherPasscodeHash);
-      res.json({ configured });
+      res.json({
+        configured,
+        storageMode: pgPool ? 'postgres' : 'file',
+      });
     } catch {
       res.status(500).json({ error: 'Төлөв шалгахад алдаа гарлаа.' });
     }
@@ -1655,16 +1709,21 @@ async function createApp() {
         return;
       }
 
-      const store = await readStore();
-      if (store.teacherPasscodeHash) {
+      const setupOk = await withStoreMutation(async () => {
+        const store = await readStore();
+        if (store.teacherPasscodeHash) {
+          return false;
+        }
+        store.teacherPasscodeHash = hashSecret(passcode);
+        await writeStore(store);
+        return true;
+      });
+      if (!setupOk) {
         res.status(409).json({
           error: 'Багшийн нууц код аль хэдийн тохируулагдсан байна.',
         });
         return;
       }
-
-      store.teacherPasscodeHash = hashSecret(passcode);
-      await writeStore(store);
 
       res.status(201).json({ token: createTeacherToken() });
     } catch {
@@ -1740,6 +1799,7 @@ async function createApp() {
           students,
           dailyAssignment: store.dailyAssignment,
           classStarGoal: store.classStarGoal || 500,
+          storageMode: pgPool ? 'postgres' : 'file',
         });
       } catch {
         res.status(500).json({ error: 'Сурагчдын мэдээллийг уншихад алдаа гарлаа.' });
@@ -1802,108 +1862,187 @@ async function createApp() {
       try {
         const rawText =
           typeof req.body?.rawText === 'string' ? req.body.rawText : '';
-        const namesArray: string[] = Array.isArray(req.body?.names)
-          ? (req.body.names as unknown[]).map((x) => String(x))
-          : rawText
-              .split(/[\r\n,;]+/)
-              .map((s: string) =>
-                s
-                  .replace(/^\s*\d+\s*[.)\-:\t]+\s*/, '')
-                  .replace(/\t+/g, ' ')
-                  .trim()
-              )
-              .filter(Boolean);
+        interface ParsedRosterEntry {
+          name: string;
+          studentCode?: string;
+          parentCode?: string;
+          parentLogin?: string;
+        }
 
-        const cleanedNames = namesArray
-          .map((n: string) => sanitizeName(n))
-          .filter((n: string) => n.length >= 2)
+        const parseLineToEntry = (rawLine: string): ParsedRosterEntry | null => {
+          const trimmedLine = rawLine.trim();
+          if (!trimmedLine) return null;
+          if (/^🌟\s*2а ангийн/i.test(trimmedLine) || /^https?:\/\//i.test(trimmedLine)) {
+            return null;
+          }
+
+          let working = trimmedLine
+            .replace(/^\s*\d+\s*[.)\-:\t]+\s*/, '')
+            .replace(/\t+/g, ' ')
+            .trim();
+
+          let studentCode: string | undefined;
+          let parentCode: string | undefined;
+          let parentLogin: string | undefined;
+
+          // Match "Сурагчийн код: 4821" format
+          const explicitStudentCode = working.match(/Сурагчийн код\s*:\s*(\d{4,8})/i);
+          if (explicitStudentCode) {
+            studentCode = explicitStudentCode[1];
+          }
+
+          // Match "Эцэг эх: Утас 99112233" or "Эцэг эх: Код 51234"
+          const explicitParentPhone = working.match(/Эцэг эх\s*:\s*Утас\s+([^\s|]+)/i);
+          if (explicitParentPhone) {
+            const normalized = normalizeLoginIdentifier(explicitParentPhone[1]);
+            if (isValidLoginIdentifier(normalized)) {
+              parentLogin = normalized;
+            }
+          }
+          const explicitParentCode = working.match(/Эцэг эх\s*:\s*Код\s+(\d{4,8})/i);
+          if (explicitParentCode) {
+            parentCode = explicitParentCode[1];
+          }
+
+          // Strip "| Эцэг эх: ..." or "— Сурагчийн код: ..." suffix from name
+          working = working
+            .replace(/[|—\-]\s*Сурагчийн код\s*:.*$/i, '')
+            .replace(/[|—]\s*Эцэг эх\s*:.*$/i, '')
+            .replace(/\(Нэр\/утас\s*:[^)]*\)/gi, '')
+            .trim();
+
+          // Also support simple "Анужин 4821" or "Анужин - 4821" or "Анужин, 4821"
+          if (!studentCode) {
+            const trailingCode = working.match(/^(.+?)\s*[,|\-–—\s]+\s*(\d{4,8})$/);
+            if (trailingCode) {
+              working = trailingCode[1].trim();
+              studentCode = trailingCode[2];
+            }
+          }
+
+          const name = sanitizeName(working);
+          if (name.length < 2) return null;
+          return {
+            name,
+            ...(studentCode ? { studentCode } : {}),
+            ...(parentCode ? { parentCode } : {}),
+            ...(parentLogin ? { parentLogin } : {}),
+          };
+        };
+
+        const rawLines: string[] = Array.isArray(req.body?.names)
+          ? (req.body.names as unknown[]).map((x) => String(x))
+          : rawText.split(/[\r\n,;]+/);
+
+        const parsedEntries = rawLines
+          .map(parseLineToEntry)
+          .filter((item): item is ParsedRosterEntry => item !== null)
           .slice(0, 120);
 
-        if (cleanedNames.length === 0) {
+        if (parsedEntries.length === 0) {
           res.status(400).json({
             error: 'Дор хаяж нэг сурагчийн нэр (2+ үсэгтэй) оруулна уу.',
           });
           return;
         }
 
-        const store = await readStore();
-        const existingLower = new Set(
-          Object.values(store.students).map((s) => s.name.toLowerCase())
-        );
-        const usedCodes = collectUsedCodes(store);
-        const now = new Date().toISOString();
-
-        let addedCount = 0;
-        let skippedCount = 0;
-
-        for (const name of cleanedNames) {
-          const lower = name.toLowerCase();
-          if (existingLower.has(lower)) {
-            skippedCount += 1;
-            continue;
-          }
-          existingLower.add(lower);
-          const studentId = crypto.randomUUID();
-          const initialToken = crypto.randomBytes(24).toString('hex');
-          const studentCode = generateUniqueDigits(4, usedCodes);
-          const parentCode = generateUniqueDigits(5, usedCodes);
-
-          store.students[studentId] = {
-            id: studentId,
-            name,
-            studentCode,
-            parentCode,
-            studentLogin: null,
-            studentPasswordHash: null,
-            parentLogin: null,
-            parentPasswordHash: null,
-            tokenHash: hashToken(initialToken),
-            avatarId: 'owl',
-            completedTables: [],
-            verifiedTables: [],
-            tableCorrectCounts: {},
-            missionCompletions: {},
-            mistakeCounts: {},
-            mistakeHistory: {},
-            taskMistakeCounts: {},
-            recentMistakes: [],
-            assignmentProgress: null,
-            activeDays: [],
-            quizHighScore: 0,
-            quizBestStreak: 0,
-            quizBestStars: 0,
-            totalCorrectAnswers: 0,
-            earnedStars: 0,
-            teacherStars: 0,
-            parentStars: 0,
-            totalStarsEarned: 0,
-            starGifts: [],
-            wishNote: '',
-            gamesPlayed: 0,
-            lastActivity: 'Багш нэрсийн жагсаалтад нэмлээ',
-            recentActivities: [
-              {
-                id: crypto.randomUUID(),
-                text: 'Багш нэрсийн жагсаалтад нэмлээ',
-                timestamp: now,
-              },
-            ],
-            updatedAt: now,
-            createdAt: now,
-          };
-          addedCount += 1;
-        }
-
-        await writeStore(store);
-
-        const students = Object.values(store.students)
-          .map(toTeacherStudentSummary)
-          .sort(
-            (a, b) =>
-              new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        const result = await withStoreMutation(async () => {
+          const store = await readStore();
+          const existingLower = new Set(
+            Object.values(store.students).map((s) => s.name.toLowerCase())
           );
+          const usedCodes = collectUsedCodes(store);
+          const usedParentLogins = new Set(
+            Object.values(store.students)
+              .map((s) => s.parentLogin)
+              .filter((v): v is string => Boolean(v))
+          );
+          const now = new Date().toISOString();
 
-        res.status(201).json({ addedCount, skippedCount, students });
+          let addedCount = 0;
+          let skippedCount = 0;
+
+          for (const entry of parsedEntries) {
+            const lower = entry.name.toLowerCase();
+            if (existingLower.has(lower)) {
+              skippedCount += 1;
+              continue;
+            }
+            existingLower.add(lower);
+            const studentId = crypto.randomUUID();
+            const initialToken = crypto.randomBytes(24).toString('hex');
+            const studentCode =
+              entry.studentCode && !usedCodes.has(entry.studentCode)
+                ? (usedCodes.add(entry.studentCode), entry.studentCode)
+                : generateUniqueDigits(4, usedCodes);
+            const parentCode =
+              entry.parentCode && !usedCodes.has(entry.parentCode)
+                ? (usedCodes.add(entry.parentCode), entry.parentCode)
+                : generateUniqueDigits(5, usedCodes);
+            const parentLogin =
+              entry.parentLogin && !usedParentLogins.has(entry.parentLogin)
+                ? (usedParentLogins.add(entry.parentLogin), entry.parentLogin)
+                : null;
+
+            store.students[studentId] = {
+              id: studentId,
+              name: entry.name,
+              studentCode,
+              parentCode,
+              studentLogin: null,
+              studentPasswordHash: null,
+              parentLogin,
+              parentPasswordHash: null,
+              tokenHash: hashToken(initialToken),
+              avatarId: 'owl',
+              completedTables: [],
+              verifiedTables: [],
+              tableCorrectCounts: {},
+              missionCompletions: {},
+              mistakeCounts: {},
+              mistakeHistory: {},
+              taskMistakeCounts: {},
+              recentMistakes: [],
+              assignmentProgress: null,
+              activeDays: [],
+              quizHighScore: 0,
+              quizBestStreak: 0,
+              quizBestStars: 0,
+              totalCorrectAnswers: 0,
+              earnedStars: 0,
+              teacherStars: 0,
+              parentStars: 0,
+              totalStarsEarned: 0,
+              starGifts: [],
+              wishNote: '',
+              gamesPlayed: 0,
+              lastActivity: 'Багш нэрсийн жагсаалтад нэмлээ',
+              recentActivities: [
+                {
+                  id: crypto.randomUUID(),
+                  text: 'Багш нэрсийн жагсаалтад нэмлээ',
+                  timestamp: now,
+                },
+              ],
+              updatedAt: now,
+              createdAt: now,
+            };
+            addedCount += 1;
+          }
+
+          await writeStore(store);
+
+          const students = Object.values(store.students)
+            .map(toTeacherStudentSummary)
+            .sort(
+              (a, b) =>
+                new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+            );
+
+          return { addedCount, skippedCount, students };
+        });
+
+        res.status(201).json(result);
       } catch {
         res.status(500).json({ error: 'Сурагчдын нэрс нэмэхэд алдаа гарлаа.' });
       }
@@ -2282,6 +2421,301 @@ async function createApp() {
     }
   );
 
+  // Protected: Export sanitized classroom roster & progress backup JSON
+  app.get(
+    '/api/teacher/backup',
+    requireTeacherAuth,
+    async (_req: Request, res: Response) => {
+      try {
+        const store = await readStore();
+        const students = Object.values(store.students).map((s) => ({
+          id: s.id,
+          name: s.name,
+          studentCode: s.studentCode,
+          parentCode: s.parentCode,
+          studentLogin: s.studentLogin,
+          parentLogin: s.parentLogin,
+          avatarId: s.avatarId || 'owl',
+          completedTables: s.completedTables || [],
+          verifiedTables: s.verifiedTables || [],
+          tableCorrectCounts: s.tableCorrectCounts || {},
+          missionCompletions: s.missionCompletions || {},
+          mistakeCounts: s.mistakeCounts || {},
+          mistakeHistory: s.mistakeHistory || s.mistakeCounts || {},
+          taskMistakeCounts: s.taskMistakeCounts || {},
+          recentMistakes: (s.recentMistakes || []).slice(0, 25),
+          assignmentProgress: s.assignmentProgress || null,
+          activeDays: s.activeDays || [],
+          quizHighScore: s.quizHighScore || 0,
+          quizBestStreak: s.quizBestStreak || 0,
+          quizBestStars: s.quizBestStars || 0,
+          totalCorrectAnswers: s.totalCorrectAnswers || 0,
+          earnedStars: s.earnedStars || 0,
+          teacherStars: s.teacherStars || 0,
+          parentStars: s.parentStars || 0,
+          starGifts: (s.starGifts || []).slice(0, 15),
+          wishNote: s.wishNote || '',
+          gamesPlayed: s.gamesPlayed || 0,
+          lastActivity: s.lastActivity || '',
+          recentActivities: (s.recentActivities || []).slice(0, 12),
+          updatedAt: s.updatedAt,
+          createdAt: s.createdAt,
+        }));
+
+        res.json({
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          dailyAssignment: store.dailyAssignment,
+          classStarGoal: store.classStarGoal || 500,
+          students,
+        });
+      } catch {
+        res.status(500).json({ error: 'Нөөц файл бэлтгэхэд алдаа гарлаа.' });
+      }
+    }
+  );
+
+  // Protected: Restore classroom roster & progress from backup JSON
+  app.post(
+    '/api/teacher/backup/restore',
+    requireTeacherAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const rawStudents = Array.isArray(req.body?.students)
+          ? (req.body.students as unknown[]).slice(0, 150)
+          : null;
+        if (!rawStudents || rawStudents.length === 0) {
+          res.status(400).json({
+            error: 'Сэргээх сурагчдын мэдээлэл олдсонгүй. Зөв нөөц файл (.json) сонгоно уу.',
+          });
+          return;
+        }
+
+        const result = await withStoreMutation(async () => {
+          const store = await readStore();
+          const existingLower = new Set(
+            Object.values(store.students).map((s) => s.name.toLowerCase())
+          );
+          const usedCodes = collectUsedCodes(store);
+          const now = new Date().toISOString();
+
+          let restoredCount = 0;
+          let skippedCount = 0;
+
+          for (const item of rawStudents) {
+            if (!item || typeof item !== 'object') continue;
+            const obj = item as Record<string, unknown>;
+            const name = sanitizeName(obj.name);
+            if (name.length < 2) continue;
+            const lower = name.toLowerCase();
+            if (existingLower.has(lower)) {
+              skippedCount += 1;
+              continue;
+            }
+            existingLower.add(lower);
+
+            const requestedId =
+              typeof obj.id === 'string' && obj.id.trim().length >= 8
+                ? obj.id.trim().slice(0, 64)
+                : '';
+            const studentId =
+              requestedId && !store.students[requestedId]
+                ? requestedId
+                : crypto.randomUUID();
+
+            const rawStudentCode =
+              typeof obj.studentCode === 'string' ? obj.studentCode.trim() : '';
+            const studentCode =
+              /^\d{4,8}$/.test(rawStudentCode) && !usedCodes.has(rawStudentCode)
+                ? (usedCodes.add(rawStudentCode), rawStudentCode)
+                : generateUniqueDigits(4, usedCodes);
+
+            const rawParentCode =
+              typeof obj.parentCode === 'string' ? obj.parentCode.trim() : '';
+            const parentCode =
+              /^\d{4,8}$/.test(rawParentCode) && !usedCodes.has(rawParentCode)
+                ? (usedCodes.add(rawParentCode), rawParentCode)
+                : generateUniqueDigits(5, usedCodes);
+
+            const earnedStars = clampNonNegInt(obj.earnedStars, 50000);
+            const teacherStars = clampNonNegInt(obj.teacherStars, 50000);
+            const parentStars = clampNonNegInt(obj.parentStars, 50000);
+
+            const rawStarGifts = Array.isArray(obj.starGifts)
+              ? (obj.starGifts as unknown[])
+                  .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+                  .slice(0, 15)
+                  .map((g) => ({
+                    id:
+                      typeof g.id === 'string' && g.id.trim()
+                        ? g.id.trim().slice(0, 64)
+                        : crypto.randomUUID(),
+                    fromRole: (g.fromRole === 'parent' ? 'parent' : 'teacher') as
+                      | 'teacher'
+                      | 'parent',
+                    stars: Math.max(1, clampNonNegInt(g.stars, 10)),
+                    note:
+                      typeof g.note === 'string'
+                        ? g.note.replace(/\s+/g, ' ').trim().slice(0, 80)
+                        : '',
+                    timestamp:
+                      typeof g.timestamp === 'string' && g.timestamp.trim()
+                        ? g.timestamp.trim().slice(0, 40)
+                        : now,
+                  }))
+              : [];
+
+            const rawActivities = Array.isArray(obj.recentActivities)
+              ? (obj.recentActivities as unknown[])
+                  .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+                  .slice(0, 12)
+                  .map((a) => ({
+                    id:
+                      typeof a.id === 'string' && a.id.trim()
+                        ? a.id.trim().slice(0, 64)
+                        : crypto.randomUUID(),
+                    text: sanitizeActivity(a.text) || 'Нөөцөөс сэргээгдлээ',
+                    timestamp:
+                      typeof a.timestamp === 'string' && a.timestamp.trim()
+                        ? a.timestamp.trim().slice(0, 40)
+                        : now,
+                  }))
+              : [];
+
+            const candidateStudentLogin = normalizeLoginIdentifier(obj.studentLogin);
+            const safeStudentLogin =
+              isValidLoginIdentifier(candidateStudentLogin) &&
+              !Object.values(store.students).some(
+                (s) => s.studentLogin === candidateStudentLogin
+              )
+                ? candidateStudentLogin
+                : null;
+
+            const candidateParentLogin = normalizeLoginIdentifier(obj.parentLogin);
+            const safeParentLogin =
+              isValidLoginIdentifier(candidateParentLogin) &&
+              !Object.values(store.students).some(
+                (s) => s.parentLogin === candidateParentLogin
+              )
+                ? candidateParentLogin
+                : null;
+
+            store.students[studentId] = {
+              id: studentId,
+              name,
+              studentCode,
+              parentCode,
+              studentLogin: safeStudentLogin,
+              studentPasswordHash: null,
+              parentLogin: safeParentLogin,
+              parentPasswordHash: null,
+              tokenHash: hashToken(crypto.randomBytes(24).toString('hex')),
+              avatarId: sanitizeAvatarId(obj.avatarId),
+              completedTables: sanitizeCompletedTables(obj.completedTables),
+              verifiedTables: sanitizeCompletedTables(obj.verifiedTables),
+              tableCorrectCounts: sanitizeTableCounts(obj.tableCorrectCounts),
+              missionCompletions: sanitizeMissionCompletions(obj.missionCompletions),
+              mistakeCounts: sanitizeMistakeCounts(obj.mistakeCounts),
+              mistakeHistory: sanitizeMistakeCounts(
+                obj.mistakeHistory || obj.mistakeCounts
+              ),
+              taskMistakeCounts: sanitizeTaskMistakeCounts(obj.taskMistakeCounts),
+              recentMistakes: sanitizeRecentMistakes(obj.recentMistakes),
+              assignmentProgress: sanitizeAssignmentProgress(obj.assignmentProgress),
+              activeDays: sanitizeActiveDays(obj.activeDays),
+              quizHighScore: clampNonNegInt(obj.quizHighScore, 500),
+              quizBestStreak: clampNonNegInt(obj.quizBestStreak, 500),
+              quizBestStars: clampNonNegInt(obj.quizBestStars, 3),
+              totalCorrectAnswers: clampNonNegInt(obj.totalCorrectAnswers, 50000),
+              earnedStars,
+              teacherStars,
+              parentStars,
+              totalStarsEarned: earnedStars + teacherStars + parentStars,
+              starGifts: rawStarGifts,
+              wishNote: sanitizeWishNote(obj.wishNote),
+              gamesPlayed: clampNonNegInt(obj.gamesPlayed, 10000),
+              lastActivity:
+                sanitizeActivity(obj.lastActivity) || 'Нөөц файлаас сэргээгдлээ',
+              recentActivities:
+                rawActivities.length > 0
+                  ? rawActivities
+                  : [
+                      {
+                        id: crypto.randomUUID(),
+                        text: 'Нөөц файлаас сэргээгдлээ',
+                        timestamp: now,
+                      },
+                    ],
+              updatedAt:
+                typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
+                  ? obj.updatedAt.trim().slice(0, 40)
+                  : now,
+              createdAt:
+                typeof obj.createdAt === 'string' && obj.createdAt.trim()
+                  ? obj.createdAt.trim().slice(0, 40)
+                  : now,
+            };
+            restoredCount += 1;
+          }
+
+          if (
+            !store.dailyAssignment &&
+            req.body?.dailyAssignment &&
+            typeof req.body.dailyAssignment === 'object'
+          ) {
+            const rawAssign = req.body.dailyAssignment as Record<string, unknown>;
+            const tables = sanitizeCompletedTables(rawAssign.tables);
+            if (tables.length > 0) {
+              store.dailyAssignment = {
+                tables,
+                title:
+                  typeof rawAssign.title === 'string'
+                    ? rawAssign.title.replace(/\s+/g, ' ').trim().slice(0, 80)
+                    : `${tables.join(', ')}-ийн хүрд давтах даалгавар`,
+                updatedAt:
+                  typeof rawAssign.updatedAt === 'string'
+                    ? rawAssign.updatedAt.trim().slice(0, 40)
+                    : now,
+              };
+            }
+          }
+
+          if (
+            typeof req.body?.classStarGoal === 'number' &&
+            Number.isFinite(req.body.classStarGoal) &&
+            req.body.classStarGoal >= 50
+          ) {
+            store.classStarGoal = Math.min(
+              Math.floor(req.body.classStarGoal),
+              50000
+            );
+          }
+
+          await writeStore(store);
+
+          const students = Object.values(store.students)
+            .map(toTeacherStudentSummary)
+            .sort(
+              (a, b) =>
+                new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+            );
+
+          return {
+            restoredCount,
+            skippedCount,
+            students,
+            dailyAssignment: store.dailyAssignment,
+            classStarGoal: store.classStarGoal,
+          };
+        });
+
+        res.json(result);
+      } catch {
+        res.status(500).json({ error: 'Нөөц файлаас сэргээхэд алдаа гарлаа.' });
+      }
+    }
+  );
+
   // Protected: Remove a single student record
   app.delete(
     '/api/teacher/students/:id',
@@ -2289,13 +2723,19 @@ async function createApp() {
     async (req: Request, res: Response) => {
       try {
         const studentId = String(req.params.id || '').trim();
-        const store = await readStore();
-        if (!store.students[studentId]) {
+        const deleted = await withStoreMutation(async () => {
+          const store = await readStore();
+          if (!store.students[studentId]) {
+            return false;
+          }
+          delete store.students[studentId];
+          await writeStore(store);
+          return true;
+        });
+        if (!deleted) {
           res.status(404).json({ error: 'Сурагч олдсонгүй.' });
           return;
         }
-        delete store.students[studentId];
-        await writeStore(store);
         res.json({ ok: true });
       } catch {
         res.status(500).json({ error: 'Устгах үед алдаа гарлаа.' });

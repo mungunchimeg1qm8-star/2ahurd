@@ -20,6 +20,7 @@ interface TableExamModalProps {
     given: string,
     expected: string
   ) => void;
+  onFixMistake?: (a: number, b: number) => void;
 }
 
 interface ExamQuestion {
@@ -39,6 +40,11 @@ function buildShuffledExam(tableNum: number): ExamQuestion[] {
   }));
 }
 
+interface MissedExamItem {
+  question: ExamQuestion;
+  wrongGiven: number;
+}
+
 export const TableExamModal: React.FC<TableExamModalProps> = ({
   isOpen,
   tableNum,
@@ -46,16 +52,26 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
   onClose,
   onCompleteExam,
   onRecordMistake,
+  onFixMistake,
 }) => {
   const [questions, setQuestions] = useState<ExamQuestion[]>([]);
   const [index, setIndex] = useState<number>(0);
   const [firstTryCorrect, setFirstTryCorrect] = useState<number>(0);
   const [wrongInCurrent, setWrongInCurrent] = useState<number[]>([]);
   const [hadWrongOnCurrent, setHadWrongOnCurrent] = useState<boolean>(false);
-  const [phase, setPhase] = useState<'testing' | 'finished'>('testing');
+  const [missedQuestions, setMissedQuestions] = useState<MissedExamItem[]>([]);
+  const [phase, setPhase] = useState<'testing' | 'fixing' | 'finished'>('testing');
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [flashState, setFlashState] = useState<'none' | 'correct' | 'wrong'>('none');
   const [awardedStars, setAwardedStars] = useState<number>(0);
+
+  // Mistake-fixing drill state
+  const [fixQueue, setFixQueue] = useState<ExamQuestion[]>([]);
+  const [fixWrongPicks, setFixWrongPicks] = useState<number[]>([]);
+  const [fixHadWrong, setFixHadWrong] = useState<boolean>(false);
+  const [fixFlash, setFixFlash] = useState<'none' | 'correct' | 'wrong'>('none');
+  const [fixNotice, setFixNotice] = useState<string>('');
+  const [fixedAll, setFixedAll] = useState<boolean>(false);
 
   const startExam = useCallback((tNum: number) => {
     setQuestions(buildShuffledExam(tNum));
@@ -63,10 +79,17 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
     setFirstTryCorrect(0);
     setWrongInCurrent([]);
     setHadWrongOnCurrent(false);
+    setMissedQuestions([]);
     setPhase('testing');
     setElapsedSec(0);
     setFlashState('none');
     setAwardedStars(0);
+    setFixQueue([]);
+    setFixWrongPicks([]);
+    setFixHadWrong(false);
+    setFixFlash('none');
+    setFixNotice('');
+    setFixedAll(false);
   }, []);
 
   useEffect(() => {
@@ -125,6 +148,17 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
         setFlashState('wrong');
         setHadWrongOnCurrent(true);
         setWrongInCurrent((prev) => [...prev, choice]);
+        setMissedQuestions((prev) => {
+          if (
+            prev.some(
+              (m) =>
+                m.question.a === currentQ.a && m.question.b === currentQ.b
+            )
+          ) {
+            return prev;
+          }
+          return [...prev, { question: currentQ, wrongGiven: choice }];
+        });
         onRecordMistake?.(
           currentQ.a,
           currentQ.b,
@@ -149,19 +183,101 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
     ]
   );
 
+  const startFixingMistakes = useCallback(() => {
+    if (missedQuestions.length === 0) return;
+    sound.playPop();
+    setFixQueue(
+      missedQuestions.map((m) => ({
+        ...m.question,
+        choices: generateChoices(m.question.a, m.question.b),
+      }))
+    );
+    setFixWrongPicks([]);
+    setFixHadWrong(false);
+    setFixFlash('none');
+    setFixNotice('');
+    setPhase('fixing');
+  }, [missedQuestions]);
+
+  const currentFixQ = fixQueue[0];
+
+  const handleFixPick = useCallback(
+    (choice: number) => {
+      if (phase !== 'fixing' || !currentFixQ) return;
+      if (fixWrongPicks.includes(choice) || fixFlash === 'correct') return;
+
+      if (choice === currentFixQ.answer) {
+        sound.playCorrect();
+        setFixFlash('correct');
+        const wasClean = !fixHadWrong;
+        if (wasClean) {
+          onFixMistake?.(currentFixQ.a, currentFixQ.b);
+          setFixNotice('🛠️ Зүйтэй! Анхны оролдлогоор зөв заслаа!');
+        } else {
+          setFixNotice(
+            'Зөв хариуг оллоо! Одоо эхний оролдлогоор дахин нэг баталгаажуулъя!'
+          );
+        }
+
+        window.setTimeout(() => {
+          setFixFlash('none');
+          setFixWrongPicks([]);
+          setFixHadWrong(false);
+          setFixNotice('');
+          if (wasClean) {
+            if (fixQueue.length <= 1) {
+              sound.playCelebrate();
+              setFixQueue([]);
+              setFixedAll(true);
+              setPhase('finished');
+            } else {
+              const rest = fixQueue.slice(1).map((item, idx) =>
+                idx === 0
+                  ? { ...item, choices: generateChoices(item.a, item.b) }
+                  : item
+              );
+              setFixQueue(rest);
+            }
+          } else {
+            const refreshed = {
+              ...currentFixQ,
+              choices: generateChoices(currentFixQ.a, currentFixQ.b),
+            };
+            const rest = fixQueue.slice(1);
+            setFixQueue([...rest, refreshed]);
+          }
+        }, 650);
+      } else {
+        sound.playWrong();
+        setFixFlash('wrong');
+        setFixHadWrong(true);
+        setFixWrongPicks((prev) => [...prev, choice]);
+        window.setTimeout(() => setFixFlash('none'), 260);
+      }
+    },
+    [phase, currentFixQ, fixWrongPicks, fixFlash, fixHadWrong, fixQueue, onFixMistake]
+  );
+
   useEffect(() => {
-    if (!isOpen || phase !== 'testing' || !currentQ) return;
+    if (!isOpen) return;
+    const activeQ =
+      phase === 'testing' ? currentQ : phase === 'fixing' ? currentFixQ : null;
+    if (!activeQ) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key >= '1' && e.key <= '4') {
         const idx = Number(e.key) - 1;
-        if (currentQ.choices[idx] !== undefined) {
-          handlePick(currentQ.choices[idx]);
+        if (activeQ.choices[idx] !== undefined) {
+          if (phase === 'testing') {
+            handlePick(activeQ.choices[idx]);
+          } else if (phase === 'fixing') {
+            handleFixPick(activeQ.choices[idx]);
+          }
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, phase, currentQ, handlePick]);
+  }, [isOpen, phase, currentQ, currentFixQ, handlePick, handleFixPick]);
 
   if (!isOpen || tableNum === null) return null;
 
@@ -282,7 +398,93 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
                   );
                 })}
               </div>
+              {hadWrongOnCurrent && flashState !== 'correct' && (
+                <p className="mt-3 text-center text-xs font-bold text-amber-800">
+                  💡 Зөв хариуг олоод үргэлжлүүлээрэй — шалгалтын дараа энэ бодлогыг дахин засаж давтана!
+                </p>
+              )}
             </>
+          )}
+
+          {phase === 'fixing' && currentFixQ && (
+            <div className="space-y-5 animate-pop">
+              <div className="flex items-center justify-between gap-3 text-xs sm:text-sm font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-2.5">
+                <span>🛠️ Алдсан бодлогоо засаж давтах</span>
+                <span className="tabular-nums">Үлдсэн: {fixQueue.length}</span>
+              </div>
+
+              <div
+                className={`rounded-3xl border-2 p-7 text-center transition-colors ${
+                  fixFlash === 'correct'
+                    ? 'bg-emerald-50 border-emerald-300'
+                    : fixFlash === 'wrong'
+                    ? 'bg-rose-50 border-rose-200 animate-shake'
+                    : 'bg-amber-50/70 border-amber-200'
+                }`}
+              >
+                <div className="font-display text-5xl sm:text-6xl font-black text-slate-900 tabular-nums">
+                  {currentFixQ.a} × {currentFixQ.b} ={' '}
+                  <span className="text-sky-600">
+                    {fixFlash === 'correct' ? currentFixQ.answer : '?'}
+                  </span>
+                </div>
+                {(fixHadWrong || fixWrongPicks.length > 0) && (
+                  <p className="mt-3 text-xs sm:text-sm font-bold text-amber-900">
+                    💡 Санамж: {currentFixQ.a} × {currentFixQ.b} ={' '}
+                    {Array.from(
+                      { length: currentFixQ.a },
+                      () => currentFixQ.b
+                    ).join(' + ')}
+                  </p>
+                )}
+                {fixNotice && (
+                  <p className="mt-2 text-sm font-display font-extrabold text-emerald-700">
+                    {fixNotice}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                {currentFixQ.choices.map((choice, idx) => {
+                  const isWrong = fixWrongPicks.includes(choice);
+                  const isRightPicked =
+                    fixFlash === 'correct' && choice === currentFixQ.answer;
+                  return (
+                    <button
+                      key={`fix-${currentFixQ.b}-${choice}`}
+                      type="button"
+                      disabled={isWrong || fixFlash === 'correct'}
+                      onClick={() => handleFixPick(choice)}
+                      className={`relative min-h-[68px] rounded-2xl border-2 border-b-4 font-display text-3xl font-black tabular-nums transition-all cursor-pointer ${
+                        isRightPicked
+                          ? 'bg-emerald-500 border-emerald-700 text-white'
+                          : isWrong
+                          ? 'bg-rose-50 border-rose-200 text-rose-300 cursor-not-allowed'
+                          : 'bg-slate-50 border-slate-200 border-b-slate-300 text-slate-900 hover:bg-sky-50 hover:border-sky-300 active:translate-y-0.5'
+                      }`}
+                    >
+                      <span className="absolute top-1.5 left-3 text-[11px] font-semibold text-slate-400">
+                        {idx + 1}
+                      </span>
+                      {choice}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    setPhase('finished');
+                  }}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Дүн рүү буцах
+                </button>
+              </div>
+            </div>
           )}
 
           {phase === 'finished' && (
@@ -348,6 +550,42 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
                       ? `${tableNum}-ийн хүрд баталгаатай цээжлэгдсэн хэвээр байна!`
                       : `${tableNum}-р өртөө баталгаажлаа!`}
                   </span>
+                </div>
+              )}
+
+              {missedQuestions.length > 0 && !fixedAll && (
+                <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-left space-y-3">
+                  <div className="text-xs sm:text-sm font-display font-extrabold text-rose-900">
+                    Алдсан бодлогууд ({missedQuestions.length}):
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:text-sm tabular-nums">
+                    {missedQuestions.map((m) => (
+                      <div
+                        key={`${m.question.a}x${m.question.b}`}
+                        className="bg-white border border-rose-100 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2"
+                      >
+                        <span className="font-display font-black text-slate-900">
+                          {m.question.a} × {m.question.b} = {m.question.answer}
+                        </span>
+                        <span className="text-[11px] text-rose-600 font-semibold">
+                          ({m.wrongGiven})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={startFixingMistakes}
+                    className="w-full py-2.5 px-4 rounded-xl bg-rose-500 border-b-[3px] border-rose-700 text-white font-display font-extrabold text-sm hover:bg-rose-600 cursor-pointer"
+                  >
+                    🛠️ Алдсан {missedQuestions.length} бодлогоо засаж бодох
+                  </button>
+                </div>
+              )}
+
+              {fixedAll && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 text-xs sm:text-sm font-display font-extrabold text-emerald-900">
+                  🎉 Алдсан бүх бодлогоо амжилттай засаж дууслаа! Одоо дахин шалгалт өгөөд үзээрэй!
                 </div>
               )}
 
