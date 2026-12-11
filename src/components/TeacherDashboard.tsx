@@ -27,6 +27,7 @@ import {
   EyeOff,
   Award,
   FileSpreadsheet,
+  Eraser,
 } from 'lucide-react';
 import { ALL_TABLES, STAR_MISSIONS, getAvatarById } from '../data/tables';
 import {
@@ -193,6 +194,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [showCertificateModal, setShowCertificateModal] = useState<boolean>(false);
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
+  const [confirmClearMistakes, setConfirmClearMistakes] = useState<boolean>(false);
+  const [clearingMistakes, setClearingMistakes] = useState<boolean>(false);
+  const [clearMistakesFeedback, setClearMistakesFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Per-student credential edit state
   const [editingCredId, setEditingCredId] = useState<string | null>(null);
@@ -1160,25 +1167,25 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   };
 
   const getStudentMistakesMap = (s: StudentSummary): Record<string, number> => {
-    const merged: Record<string, number> = {};
-    for (const [k, v] of Object.entries(s.mistakeHistory || {})) {
-      if (v > 0) merged[k] = v;
-    }
+    const active: Record<string, number> = {};
     for (const [k, v] of Object.entries(s.mistakeCounts || {})) {
-      if (v > 0) merged[k] = Math.max(merged[k] || 0, v);
+      if (v > 0) active[k] = v;
     }
-    return merged;
+    return active;
   };
 
   const getStudentTaskMistakesMap = (
     s: StudentSummary
   ): Record<string, number> => {
+    const activeFacts = getStudentMistakesMap(s);
+    if (Object.keys(activeFacts).length === 0) return {};
     const merged: Record<string, number> = {};
     for (const [k, v] of Object.entries(s.taskMistakeCounts || {})) {
       if (v > 0) merged[k] = v;
     }
     const recentByTask: Record<string, number> = {};
     for (const m of s.recentMistakes || []) {
+      if (!activeFacts[m.fact]) continue;
       const key = m.taskKey || (m.mode === 'quiz' ? 'quiz' : undefined);
       if (key) {
         recentByTask[key] = (recentByTask[key] || 0) + 1;
@@ -1188,6 +1195,63 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       if (v > 0) merged[k] = Math.max(merged[k] || 0, v);
     }
     return merged;
+  };
+
+  const hasAnyStoredMistakes = students.some(
+    (s) =>
+      Object.values(s.mistakeCounts || {}).some((v) => v > 0) ||
+      Object.values(s.mistakeHistory || {}).some((v) => v > 0) ||
+      Object.values(s.taskMistakeCounts || {}).some((v) => v > 0) ||
+      (s.recentMistakes || []).length > 0 ||
+      (s.assignmentProgress?.wrongCount || 0) > 0
+  );
+
+  const handleClearMistakes = async (studentId?: string) => {
+    if (!teacherToken || clearingMistakes) return;
+    setClearingMistakes(true);
+    setClearMistakesFeedback(null);
+    try {
+      const res = await fetch('/api/teacher/clear-mistakes', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${teacherToken}`,
+        },
+        body: JSON.stringify(studentId ? { studentId } : {}),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        clearedCount?: number;
+        students?: StudentSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setClearMistakesFeedback({
+          type: 'error',
+          text: data.error || 'Алдааг цэвэрлэхэд алдаа гарлаа.',
+        });
+        return;
+      }
+      if (Array.isArray(data.students)) {
+        setStudents(data.students);
+      } else {
+        await fetchStudents();
+      }
+      setConfirmClearMistakes(false);
+      setClearMistakesFeedback({
+        type: 'success',
+        text: studentId
+          ? 'Сурагчийн алдааг цэвэрлээд «Алдаагүй» болголоо. Бүх од хэвээрээ!'
+          : `Ангийн ${data.clearedCount ?? 0} сурагчийн өмнөх алдааг цэвэрлэж «Алдаагүй» болголоо. Бүх од, дүн хэвээрээ!`,
+      });
+    } catch {
+      setClearMistakesFeedback({
+        type: 'error',
+        text: 'Холболтын алдаа гарлаа. Дахин оролдоно уу.',
+      });
+    } finally {
+      setClearingMistakes(false);
+    }
   };
 
   const getTotalStudentMistakes = (s: StudentSummary): number =>
@@ -1923,6 +1987,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                       <span>Тайлан / Excel</span>
                     </button>
+                    {hasAnyStoredMistakes && storageMode === 'firestore' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playPop();
+                          setConfirmClearMistakes((v) => !v);
+                          setClearMistakesFeedback(null);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Eraser className="w-3.5 h-3.5 text-sky-600" />
+                        <span>Алдаа цэвэрлэх</span>
+                      </button>
+                    )}
                   </>
                 )}
                 <button
@@ -1953,6 +2031,51 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 </button>
               </div>
             </div>
+
+            {confirmClearMistakes && (
+              <div className="bg-sky-50 border border-sky-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs sm:text-sm font-semibold text-sky-950">
+                  Бүх сурагчийн хуримтлагдсан алдааг цэвэрлэж <strong>Алдаагүй</strong> болгох уу? (Цуглуулсан од, эзэмшсэн хүрд, зөв бодлогын тоо огт устахгүй.)
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={clearingMistakes}
+                    onClick={() => void handleClearMistakes()}
+                    className="px-3.5 py-1.5 rounded-xl bg-sky-600 text-white font-display font-extrabold text-xs sm:text-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    {clearingMistakes ? 'Цэвэрлэж байна...' : 'Тийм, цэвэрлэх'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingMistakes}
+                    onClick={() => setConfirmClearMistakes(false)}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs sm:text-sm hover:bg-slate-50 cursor-pointer"
+                  >
+                    Болих
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {clearMistakesFeedback && (
+              <div
+                className={`rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 border ${
+                  clearMistakesFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                <span>{clearMistakesFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setClearMistakesFeedback(null)}
+                  className="text-xs underline cursor-pointer shrink-0"
+                >
+                  Хаах
+                </button>
+              </div>
+            )}
 
             {storageMode === 'firestore' &&
               hasLoadedStudents &&

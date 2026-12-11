@@ -44,10 +44,10 @@ function escapeCsvCell(value: string | number): string {
 }
 
 function getTopMistakesLabel(
-  history?: Record<string, number>,
+  _history?: Record<string, number>,
   current?: Record<string, number>
 ): string {
-  const source = history && Object.keys(history).length > 0 ? history : current;
+  const source = current;
   if (!source) return '—';
   const top = Object.entries(source)
     .filter(([, cnt]) => cnt > 0)
@@ -95,9 +95,10 @@ export const TeacherReportExport: React.FC<TeacherReportExportProps> = ({
 
         if (range === 0) {
           periodCorrect = s.totalCorrectAnswers || 0;
-          periodWrong = Object.values(
-            s.mistakeHistory || s.mistakeCounts || {}
-          ).reduce((acc, v) => acc + (v > 0 ? v : 0), 0);
+          periodWrong = Object.values(s.mistakeCounts || {}).reduce(
+            (acc, v) => acc + (v > 0 ? v : 0),
+            0
+          );
           periodStars = s.totalStarsEarned || 0;
           activeDayCount = (s.activeDays || []).length;
         } else {

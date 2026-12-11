@@ -1235,7 +1235,7 @@ async function handleCloudApi(
         const cur = snap.data() as StudentPublicDoc;
 
         const prevCorrect = cur.totalCorrectAnswers || 0;
-        const prevMistakeTotal = sumValues(cur.mistakeHistory);
+        const prevMistakeTotal = sumValues(cur.mistakeCounts);
         const prevEarned = cur.earnedStars || 0;
         const prevGames = cur.gamesPlayed || 0;
         const prevAssignAt = cur.assignmentProgress?.assignmentUpdatedAt || null;
@@ -1291,37 +1291,48 @@ async function handleCloudApi(
           mergedMissions[k] = Math.max(mergedMissions[k] || 0, v);
         }
 
-        const mergedMistakeHistory: Record<string, number> = {
-          ...(cur.mistakeHistory || {}),
-        };
-        for (const [k, v] of Object.entries(incomingMistakeHistory)) {
-          mergedMistakeHistory[k] = Math.max(mergedMistakeHistory[k] || 0, v);
-        }
-        for (const [k, v] of Object.entries(incomingMistakes)) {
-          mergedMistakeHistory[k] = Math.max(mergedMistakeHistory[k] || 0, v);
-        }
+        const activeMistakeSource =
+          body.mistakeCounts !== undefined
+            ? incomingMistakes
+            : cur.mistakeCounts || {};
 
-        const mergedTaskMistakes: Record<string, number> = {
-          ...(cur.taskMistakeCounts || {}),
-        };
-        for (const [k, v] of Object.entries(incomingTaskMistakes)) {
-          mergedTaskMistakes[k] = Math.max(mergedTaskMistakes[k] || 0, v);
-        }
-
-        let nextRecentMistakes = cur.recentMistakes || [];
-        if (incomingRecentMistakes.length > 0) {
-          const byId = new Map<string, MistakeLogItem>();
-          for (const item of [...incomingRecentMistakes, ...nextRecentMistakes]) {
-            if (!byId.has(item.id)) byId.set(item.id, item);
+        const mergedMistakeHistory: Record<string, number> = {};
+        const rawHistorySource =
+          body.mistakeHistory !== undefined
+            ? incomingMistakeHistory
+            : cur.mistakeHistory || {};
+        for (const [k, v] of Object.entries(rawHistorySource)) {
+          if (v > 0 && (body.mistakeCounts === undefined || (activeMistakeSource[k] || 0) > 0)) {
+            mergedMistakeHistory[k] = v;
           }
-          nextRecentMistakes = Array.from(byId.values())
-            .sort(
-              (a, b) =>
-                new Date(b.timestamp).getTime() -
-                new Date(a.timestamp).getTime()
-            )
-            .slice(0, 25);
         }
+        for (const [k, v] of Object.entries(activeMistakeSource)) {
+          if (v > 0) {
+            mergedMistakeHistory[k] = Math.max(mergedMistakeHistory[k] || 0, v);
+          }
+        }
+
+        const mergedTaskMistakes: Record<string, number> = {};
+        if (Object.keys(activeMistakeSource).length > 0) {
+          const rawTaskSource =
+            body.taskMistakeCounts !== undefined
+              ? incomingTaskMistakes
+              : cur.taskMistakeCounts || {};
+          for (const [k, v] of Object.entries(rawTaskSource)) {
+            if (v > 0) mergedTaskMistakes[k] = v;
+          }
+        }
+
+        const rawRecentSource =
+          body.recentMistakes !== undefined
+            ? incomingRecentMistakes
+            : cur.recentMistakes || [];
+        const nextRecentMistakes =
+          body.mistakeCounts !== undefined
+            ? rawRecentSource
+                .filter((item) => (activeMistakeSource[item.fact] || 0) > 0)
+                .slice(0, 25)
+            : rawRecentSource.slice(0, 25);
 
         let nextAssign = cur.assignmentProgress || null;
         if (incomingAssign) {
@@ -1341,10 +1352,7 @@ async function handleCloudApi(
                 nextAssign.correctCount,
                 incomingAssign.correctCount
               ),
-              wrongCount: Math.max(
-                nextAssign.wrongCount,
-                incomingAssign.wrongCount
-              ),
+              wrongCount: Math.max(0, incomingAssign.wrongCount),
               tablesSolved: solved,
             };
           }
@@ -1372,7 +1380,7 @@ async function handleCloudApi(
         const deltaCorrect = Math.max(0, nextCorrect - prevCorrect);
         const deltaWrong = Math.max(
           0,
-          sumValues(mergedMistakeHistory) - prevMistakeTotal
+          sumValues(activeMistakeSource) - prevMistakeTotal
         );
         const deltaStars = Math.max(0, nextEarned - prevEarned);
         const deltaGames = Math.max(0, nextGames - prevGames);
@@ -1495,7 +1503,13 @@ async function handleCloudApi(
           incomingCompleted.join(',') !== (cur.completedTables || []).join(',') ||
           nextActiveDays.length !== (cur.activeDays || []).length ||
           JSON.stringify(nextMistakeCounts) !==
-            JSON.stringify(cur.mistakeCounts || {});
+            JSON.stringify(cur.mistakeCounts || {}) ||
+          JSON.stringify(nextMistakeHistoryTrimmed) !==
+            JSON.stringify(cur.mistakeHistory || {}) ||
+          JSON.stringify(nextTaskMistakesTrimmed) !==
+            JSON.stringify(cur.taskMistakeCounts || {}) ||
+          nextRecentMistakes.length !== (cur.recentMistakes || []).length ||
+          (nextAssign?.wrongCount || 0) !== (cur.assignmentProgress?.wrongCount || 0);
 
         if (hasChange) {
           tx.update(stuRef, {
@@ -2198,6 +2212,69 @@ async function handleCloudApi(
         });
       } catch {
         return jsonResponse({ error: 'Код шинэчлэхэд алдаа гарлаа.' }, 500);
+      }
+    }
+
+    if (pathname === '/api/teacher/clear-mistakes' && m === 'POST') {
+      const body = parseBody(init);
+      const targetStudentId =
+        typeof body.studentId === 'string' && body.studentId.trim()
+          ? body.studentId.trim()
+          : null;
+      try {
+        const pubList = targetStudentId
+          ? await getDoc(doc(db, 'students_public', targetStudentId)).then(
+              (s) => (s.exists() ? [s.data() as StudentPublicDoc] : [])
+            )
+          : await readPublicStudents();
+
+        const toClear = pubList.filter(
+          (s) =>
+            Object.keys(s.mistakeCounts || {}).length > 0 ||
+            Object.keys(s.mistakeHistory || {}).length > 0 ||
+            Object.keys(s.taskMistakeCounts || {}).length > 0 ||
+            (s.recentMistakes || []).length > 0 ||
+            (s.assignmentProgress?.wrongCount || 0) > 0
+        );
+
+        for (let i = 0; i < toClear.length; i += 350) {
+          const chunk = toClear.slice(i, i + 350);
+          const batch = writeBatch(db);
+          for (const stu of chunk) {
+            const updatePayload: Record<string, unknown> = {
+              mistakeCounts: {},
+              mistakeHistory: {},
+              taskMistakeCounts: {},
+              recentMistakes: [],
+              updatedAt: serverTimestamp(),
+            };
+            if (stu.assignmentProgress && stu.assignmentProgress.wrongCount > 0) {
+              updatePayload.assignmentProgress = {
+                ...stu.assignmentProgress,
+                wrongCount: 0,
+              };
+            }
+            batch.update(doc(db, 'students_public', stu.id), updatePayload);
+          }
+          await batch.commit();
+        }
+
+        const refreshed = await readTeacherData();
+        return jsonResponse({
+          ok: true,
+          clearedCount: toClear.length,
+          students: refreshed.students,
+        });
+      } catch (err) {
+        maybeReportFirestoreError(
+          err,
+          OperationType.UPDATE,
+          targetStudentId ? `students_public/${targetStudentId}` : 'students_public'
+        );
+        return jsonResponse(
+          { error: 'Алдааг цэвэрлэхэд алдаа гарлаа.' },
+          500
+        );
       }
     }
 

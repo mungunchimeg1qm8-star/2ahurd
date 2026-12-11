@@ -800,7 +800,12 @@ export default function App() {
           const targetGoal = Math.max(5, activeAssign.tables.length * 5);
 
           if (isCorrect) {
+            const hadFactMistake = (prev.mistakeCounts[factKey] || 0) > 0;
             const nextCorrect = prevCorrect + 1;
+            const nextWrong =
+              (detail?.wasFirstTry === false || hadFactMistake) && prevWrong > 0
+                ? prevWrong - 1
+                : prevWrong;
             prevSolved[String(tableNum)] =
               (prevSolved[String(tableNum)] || 0) + 1;
             if (prevCorrect < targetGoal && nextCorrect >= targetGoal) {
@@ -809,7 +814,7 @@ export default function App() {
             nextAssignProg = {
               assignmentUpdatedAt: activeAssign.updatedAt,
               correctCount: nextCorrect,
-              wrongCount: prevWrong,
+              wrongCount: nextWrong,
               tablesSolved: prevSolved,
             };
           } else {
@@ -875,11 +880,37 @@ export default function App() {
           newlyMastered = true;
         }
 
+        const hadMistake =
+          (prev.mistakeCounts[factKey] || 0) > 0 ||
+          (prev.mistakeHistory[factKey] || 0) > 0 ||
+          prev.recentMistakes.some((m) => m.fact === factKey);
         const nextMistakes = { ...prev.mistakeCounts };
-        if (detail?.wasFirstTry !== false && (nextMistakes[factKey] || 0) > 0) {
-          nextMistakes[factKey] = nextMistakes[factKey] - 1;
-          if (nextMistakes[factKey] <= 0) {
-            delete nextMistakes[factKey];
+        delete nextMistakes[factKey];
+        const nextHistory = { ...prev.mistakeHistory };
+        delete nextHistory[factKey];
+        const removedByTask: Record<string, number> = {};
+        const nextRecent = prev.recentMistakes.filter((m) => {
+          if (m.fact === factKey) {
+            const tk = m.taskKey || (m.mode === 'quiz' ? 'quiz' : `table:${tableNum}`);
+            removedByTask[tk] = (removedByTask[tk] || 0) + 1;
+            return false;
+          }
+          return true;
+        });
+        let nextTaskMistakes: Record<string, number> = {};
+        if (Object.keys(nextMistakes).length > 0) {
+          nextTaskMistakes = { ...prev.taskMistakeCounts };
+          for (const [tk, removed] of Object.entries(removedByTask)) {
+            const left = (nextTaskMistakes[tk] || 0) - removed;
+            if (left <= 0) delete nextTaskMistakes[tk];
+            else nextTaskMistakes[tk] = left;
+          }
+          const tableTaskKey = `table:${tableNum}`;
+          const tableHasActiveMistake = Object.keys(nextMistakes).some((k) =>
+            k.startsWith(`${tableNum}x`)
+          );
+          if (!tableHasActiveMistake) {
+            delete nextTaskMistakes[tableTaskKey];
           }
         }
 
@@ -893,6 +924,9 @@ export default function App() {
             [tableNum]: nextCount,
           },
           mistakeCounts: nextMistakes,
+          mistakeHistory: nextHistory,
+          taskMistakeCounts: nextTaskMistakes,
+          recentMistakes: nextRecent,
           assignmentProgress: nextAssignProg,
           activeDays: nextDays,
           earnedStars: nextEarnedStars,
@@ -906,6 +940,8 @@ export default function App() {
           ? `Багшийн өдрийн даалгаврыг гүйцэтгэж дуусаад +2 ⭐ авлаа ✅`
           : shouldComplete
           ? `${tableNum}-ийн хүрдийг дасгалаар бүрэн эзэмшлээ 🏅`
+          : hadMistake
+          ? `🛠️ Алдаагаа засаж зөв бодлоо: ${tableNum}×${multiplier}`
           : `${tableNum}-ийн хүрдний дасгал зөв бодлоо`;
         syncToServer(nextState, note, true);
         return nextState;
@@ -967,15 +1003,33 @@ export default function App() {
           ? prev.activeDays
           : [...prev.activeDays, today].slice(-60);
         const nextMistakes = { ...prev.mistakeCounts };
-        if ((nextMistakes[factKey] || 0) > 0) {
-          nextMistakes[factKey] = nextMistakes[factKey] - 1;
-          if (nextMistakes[factKey] <= 0) {
-            delete nextMistakes[factKey];
+        delete nextMistakes[factKey];
+        const nextHistory = { ...prev.mistakeHistory };
+        delete nextHistory[factKey];
+        const removedByTask: Record<string, number> = {};
+        const nextRecent = prev.recentMistakes.filter((m) => {
+          if (m.fact === factKey) {
+            const tk = m.taskKey || (m.mode === 'quiz' ? 'quiz' : `table:${a}`);
+            removedByTask[tk] = (removedByTask[tk] || 0) + 1;
+            return false;
+          }
+          return true;
+        });
+        let nextTaskMistakes: Record<string, number> = {};
+        if (Object.keys(nextMistakes).length > 0) {
+          nextTaskMistakes = { ...prev.taskMistakeCounts };
+          for (const [tk, removed] of Object.entries(removedByTask)) {
+            const left = (nextTaskMistakes[tk] || 0) - removed;
+            if (left <= 0) delete nextTaskMistakes[tk];
+            else nextTaskMistakes[tk] = left;
           }
         }
         const nextState: StudentProgress = {
           ...prev,
           mistakeCounts: nextMistakes,
+          mistakeHistory: nextHistory,
+          taskMistakeCounts: nextTaskMistakes,
+          recentMistakes: nextRecent,
           totalCorrectAnswers: prev.totalCorrectAnswers + 1,
           activeDays: nextDays,
         };
