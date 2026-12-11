@@ -675,16 +675,31 @@ async function readLessonRatings(): Promise<LessonRatingItem[]> {
   }
 }
 
+async function readPrivateStudentsWithRetry() {
+  const q = query(collection(db, 'students_private'), limit(150));
+  try {
+    return await getDocs(q);
+  } catch (err) {
+    if (isPermissionError(err) && auth.currentUser) {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await auth.currentUser.getIdToken(true);
+        return await getDocs(q);
+      } catch (retryErr) {
+        maybeReportFirestoreError(retryErr, OperationType.LIST, 'students_private');
+        throw retryErr;
+      }
+    }
+    maybeReportFirestoreError(err, OperationType.LIST, 'students_private');
+    throw err;
+  }
+}
+
 async function readTeacherData() {
   const [config, pubList, privSnap, ratings] = await Promise.all([
     readClassroomConfig(),
     readPublicStudents(),
-    getDocs(query(collection(db, 'students_private'), limit(150))).catch(
-      (err) => {
-        maybeReportFirestoreError(err, OperationType.LIST, 'students_private');
-        throw err;
-      }
-    ),
+    readPrivateStudentsWithRetry(),
     readLessonRatings(),
   ]);
   const privMap = new Map<string, StudentPrivateDoc>();
@@ -1800,8 +1815,13 @@ async function handleCloudApi(
             403
           );
         }
+        console.error('[classroomCloud] readTeacherData failed:', err);
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? ` (${String((err as { code?: unknown }).code)})`
+            : '';
         return jsonResponse(
-          { error: 'Сурагчдын мэдээлэл ачаалахад алдаа гарлаа.' },
+          { error: `Сурагчдын мэдээлэл ачаалахад алдаа гарлаа${code}.` },
           500
         );
       }

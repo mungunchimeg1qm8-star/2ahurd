@@ -46,7 +46,12 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
   PRIMARY_TEACHER_EMAIL,
+  TEACHER_REDIRECT_FLAG,
+  completeTeacherRedirectSignIn,
+  formatGoogleAuthError,
+  isEmbeddedFrame,
   signInTeacherWithGoogle,
+  signInTeacherWithRedirect,
   signOutTeacherFromGoogle,
 } from '../firebase';
 import {
@@ -157,6 +162,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [showPasscode, setShowPasscode] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [showRedirectButton, setShowRedirectButton] = useState<boolean>(
+    () => !isEmbeddedFrame()
+  );
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
@@ -371,6 +379,29 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   }, [teacherToken]);
 
   useEffect(() => {
+    let cancelled = false;
+    void completeTeacherRedirectSignIn().then(({ user, error }) => {
+      if (cancelled) return;
+      try {
+        sessionStorage.removeItem(TEACHER_REDIRECT_FLAG);
+      } catch {
+        // Ignore restricted sessionStorage
+      }
+      if (user) {
+        if (!user.emailVerified) {
+          setAuthError('Баталгаажсан Google хаягаар нэвтэрнэ үү.');
+          void signOutTeacherFromGoogle();
+          return;
+        }
+        onSetTeacherToken(`firebase:${user.uid}`);
+        setAuthError('');
+      } else if (error) {
+        const info = formatGoogleAuthError(error);
+        setAuthError(info.message);
+        if (info.showRedirectOption) setShowRedirectButton(true);
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (user && user.emailVerified) {
         onSetTeacherToken(`firebase:${user.uid}`);
@@ -379,7 +410,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         onSetTeacherToken(null);
       }
     });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [onSetTeacherToken]);
 
   useEffect(() => {
@@ -1628,7 +1662,83 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <Lock className="w-7 h-7" />
               </div>
 
-              {isConfigured === null ? (
+              {storageMode === 'firestore' ? (
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="font-display text-xl font-extrabold text-slate-900 mb-1">
+                      Багшийн Google эрхээр нэвтрэх
+                    </h3>
+                    <p className="text-sm text-slate-600">
+                      Сурагчдын нэрс, нууц код, од болон өдрийн графикийг бүх төхөөрөмж дээр бодит цагаар харахын тулд <span className="font-semibold text-slate-800">{PRIMARY_TEACHER_EMAIL}</span> хаягаар нэвтэрнэ үү.
+                    </p>
+                  </div>
+                  {authError && (
+                    <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 text-left leading-relaxed">
+                      {authError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={async () => {
+                      sound.playPop();
+                      setAuthError('');
+                      setAuthLoading(true);
+                      try {
+                        const user = await signInTeacherWithGoogle();
+                        if (!user.emailVerified) {
+                          setAuthError('Баталгаажсан Google хаягаар нэвтэрнэ үү.');
+                          await signOutTeacherFromGoogle();
+                          return;
+                        }
+                        onSetTeacherToken(`firebase:${user.uid}`);
+                      } catch (err) {
+                        const info = formatGoogleAuthError(err);
+                        if (info.autoRedirect) {
+                          try {
+                            await signInTeacherWithRedirect();
+                            return;
+                          } catch (redirectErr) {
+                            const rInfo = formatGoogleAuthError(redirectErr);
+                            setAuthError(rInfo.message);
+                          }
+                        } else {
+                          setAuthError(info.message);
+                          if (info.showRedirectOption) {
+                            setShowRedirectButton(true);
+                          }
+                        }
+                      } finally {
+                        setAuthLoading(false);
+                      }
+                    }}
+                    className="w-full min-h-[48px] rounded-xl bg-slate-900 text-white font-display font-extrabold text-base hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    {authLoading ? 'Нэвтэрч байна...' : 'Google эрхээр нэвтрэх'}
+                  </button>
+                  {showRedirectButton && (
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={async () => {
+                        sound.playPop();
+                        setAuthError('');
+                        setAuthLoading(true);
+                        try {
+                          await signInTeacherWithRedirect();
+                        } catch (err) {
+                          const info = formatGoogleAuthError(err);
+                          setAuthError(info.message);
+                          setAuthLoading(false);
+                        }
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-white border border-slate-300 text-slate-700 font-display font-bold text-sm hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      Хуудас шилжиж нэвтрэх (pop-up хаалттай бол)
+                    </button>
+                  )}
+                </div>
+              ) : isConfigured === null ? (
                 <div className="py-4 space-y-3">
                   {authError ? (
                     <>
@@ -1649,55 +1759,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   ) : (
                     <p className="text-sm text-slate-600">Ачаалж байна...</p>
                   )}
-                </div>
-              ) : storageMode === 'firestore' ? (
-                <div className="space-y-4">
-                  <div>
-                    <h3 className="font-display text-xl font-extrabold text-slate-900 mb-1">
-                      Багшийн Google эрхээр нэвтрэх
-                    </h3>
-                    <p className="text-sm text-slate-600">
-                      Сурагчдын нэрс, нууц код, од болон өдрийн графикийг бүх төхөөрөмж дээр бодит цагаар харахын тулд <span className="font-semibold text-slate-800">{PRIMARY_TEACHER_EMAIL}</span> хаягаар нэвтэрнэ үү.
-                    </p>
-                  </div>
-                  {authError && (
-                    <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 text-left">
-                      {authError}
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    disabled={authLoading}
-                    onClick={async () => {
-                      sound.playPop();
-                      setAuthError('');
-                      setAuthLoading(true);
-                      try {
-                        const user = await signInTeacherWithGoogle();
-                        if (!user.emailVerified) {
-                          setAuthError('Баталгаажсан Google хаягаар нэвтэрнэ үү.');
-                          await signOutTeacherFromGoogle();
-                          return;
-                        }
-                        onSetTeacherToken(`firebase:${user.uid}`);
-                      } catch (err) {
-                        const code =
-                          err && typeof err === 'object' && 'code' in err
-                            ? String((err as { code?: unknown }).code)
-                            : '';
-                        if (code !== 'auth/popup-closed-by-user') {
-                          setAuthError(
-                            'Google нэвтрэлт амжилтгүй боллоо. Дахин оролдоно уу.'
-                          );
-                        }
-                      } finally {
-                        setAuthLoading(false);
-                      }
-                    }}
-                    className="w-full min-h-[48px] rounded-xl bg-slate-900 text-white font-display font-extrabold text-base hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {authLoading ? 'Нэвтэрч байна...' : 'Google эрхээр нэвтрэх'}
-                  </button>
                 </div>
               ) : isConfigured ? (
                 <>
@@ -2210,20 +2271,36 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     <p className="font-display font-bold text-rose-900 text-base">
                       Сурагчдын жагсаалтыг татаж чадсангүй
                     </p>
-                    <p className="text-sm text-rose-700">
-                      Сервертэй холбогдох үед түр алдаа гарлаа. Дахин ачаалж шалгана уу.
+                    <p className="text-sm text-rose-700 max-w-lg mx-auto">
+                      {fetchError}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sound.playPop();
-                        fetchStudents();
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-white font-display font-extrabold text-sm cursor-pointer hover:bg-rose-700"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                      <span>Дахин унших</span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playPop();
+                          void fetchStudents();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-white font-display font-extrabold text-sm cursor-pointer hover:bg-rose-700"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                        <span>Дахин унших</span>
+                      </button>
+                      {storageMode === 'firestore' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            sound.playPop();
+                            await signOutTeacherFromGoogle();
+                            onSetTeacherToken(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-rose-300 text-rose-800 font-display font-extrabold text-sm cursor-pointer hover:bg-rose-50"
+                        >
+                          <LogOut className="w-4 h-4" />
+                          <span>Өөр Google хаяг сонгох</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : students.length === 0 ? (
                   <div className="text-center py-10 bg-slate-50 border border-slate-200 rounded-2xl px-4 space-y-3">

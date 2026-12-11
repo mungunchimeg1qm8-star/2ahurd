@@ -49,6 +49,7 @@ import {
 import { getAvatarById } from './data/tables';
 import { sound } from './utils/sound';
 import { cloudFetch as fetch } from './services/classroomCloud';
+import { TEACHER_REDIRECT_FLAG } from './firebase';
 
 type AppMode = 'learn' | 'practice' | 'word' | 'games' | 'quiz';
 
@@ -93,7 +94,13 @@ export default function App() {
   const [classOverview, setClassOverview] = useState<ClassOverview | null>(null);
   const [isBadgesOpen, setIsBadgesOpen] = useState<boolean>(false);
   const [isWishTreeOpen, setIsWishTreeOpen] = useState<boolean>(false);
-  const [isTeacherOpen, setIsTeacherOpen] = useState<boolean>(false);
+  const [isTeacherOpen, setIsTeacherOpen] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(TEACHER_REDIRECT_FLAG) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [isParentOpen, setIsParentOpen] = useState<boolean>(false);
   const [examTableNum, setExamTableNum] = useState<number | null>(null);
 

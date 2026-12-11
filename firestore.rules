@@ -35,7 +35,7 @@ service cloud.firestore {
 
     function isBootstrappedTeacher() {
       return isVerifiedEmail()
-        && request.auth.token.email == 'mungunchimeg1qm8@moes.edu.mn';
+        && request.auth.token.email.lower() == 'mungunchimeg1qm8@moes.edu.mn';
     }
 
     function isAdmin() {
