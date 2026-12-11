@@ -1,0 +1,388 @@
+{
+  "entities": {
+    "ClassroomConfig": {
+      "title": "ClassroomConfig",
+      "description": "Shared class homework assignment and star goal.",
+      "type": "object",
+      "properties": {
+        "dailyAssignment": {
+          "type": "object",
+          "description": "Optional active daily homework assignment with tables, title, and updatedAt."
+        },
+        "classStarGoal": {
+          "type": "integer",
+          "description": "Class-wide cumulative star goal (10 to 100000)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["classStarGoal", "updatedAt"]
+    },
+    "StudentPublic": {
+      "title": "StudentPublic",
+      "description": "Non-PII student profile and multiplication learning progress synced across devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "completedTables": {
+          "type": "array",
+          "description": "Up to 10 mastered multiplication tables (1-10)."
+        },
+        "verifiedTables": {
+          "type": "array",
+          "description": "Up to 10 exam-verified multiplication tables (1-10)."
+        },
+        "tableCorrectCounts": {
+          "type": "object",
+          "description": "Correct answer counts keyed by table number."
+        },
+        "missionCompletions": {
+          "type": "object",
+          "description": "Star mission completion counts."
+        },
+        "mistakeCounts": {
+          "type": "object",
+          "description": "Active unfixed mistake counts per fact."
+        },
+        "mistakeHistory": {
+          "type": "object",
+          "description": "Cumulative historical mistake counts per fact."
+        },
+        "taskMistakeCounts": {
+          "type": "object",
+          "description": "Cumulative mistake counts per task mode."
+        },
+        "recentMistakes": {
+          "type": "array",
+          "description": "Up to 25 most recent mistake log entries."
+        },
+        "assignmentProgress": {
+          "type": "object",
+          "description": "Progress against the active daily assignment or null."
+        },
+        "activeDays": {
+          "type": "array",
+          "description": "Up to 60 Ulaanbaatar YYYY-MM-DD active date strings."
+        },
+        "dailyStats": {
+          "type": "object",
+          "description": "Up to 30 Ulaanbaatar YYYY-MM-DD daily stat maps (correct, wrong, stars, games, assignmentCorrect)."
+        },
+        "quizHighScore": {
+          "type": "integer"
+        },
+        "quizBestStreak": {
+          "type": "integer"
+        },
+        "quizBestStars": {
+          "type": "integer"
+        },
+        "totalCorrectAnswers": {
+          "type": "integer"
+        },
+        "earnedStars": {
+          "type": "integer"
+        },
+        "teacherStars": {
+          "type": "integer"
+        },
+        "parentStars": {
+          "type": "integer"
+        },
+        "totalStarsEarned": {
+          "type": "integer"
+        },
+        "starGifts": {
+          "type": "array",
+          "description": "Up to 20 star gift entries from teacher or parent."
+        },
+        "wishNote": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "gamesPlayed": {
+          "type": "integer"
+        },
+        "lastActivity": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "recentActivities": {
+          "type": "array",
+          "description": "Up to 12 recent activity log items."
+        },
+        "publicRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "avatarId",
+        "completedTables",
+        "verifiedTables",
+        "tableCorrectCounts",
+        "missionCompletions",
+        "mistakeCounts",
+        "mistakeHistory",
+        "taskMistakeCounts",
+        "recentMistakes",
+        "assignmentProgress",
+        "activeDays",
+        "dailyStats",
+        "quizHighScore",
+        "quizBestStreak",
+        "quizBestStars",
+        "totalCorrectAnswers",
+        "earnedStars",
+        "teacherStars",
+        "parentStars",
+        "totalStarsEarned",
+        "starGifts",
+        "wishNote",
+        "gamesPlayed",
+        "lastActivity",
+        "recentActivities",
+        "publicRead",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentPrivate": {
+      "title": "StudentPrivate",
+      "description": "Admin-only student secret codes and optional parent/student login identifiers.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "studentCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 8,
+          "pattern": "^[0-9]{4,8}$"
+        },
+        "parentCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 8,
+          "pattern": "^[0-9]{4,8}$"
+        },
+        "studentLogin": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "parentLogin": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hasStudentPassword": {
+          "type": "boolean"
+        },
+        "hasParentPassword": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "studentId",
+        "name",
+        "studentCode",
+        "parentCode",
+        "hasStudentPassword",
+        "hasParentPassword",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CodeLookupEntry": {
+      "title": "CodeLookupEntry",
+      "description": "Non-enumerable SHA-256 hash lookup entry mapping a student or parent secret code/credential to a studentId.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["code", "cred"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["studentId", "kind", "createdAt", "updatedAt"]
+    },
+    "LessonRating": {
+      "title": "LessonRating",
+      "description": "Student 1-5 star rating and optional short feedback for a multiplication lesson.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "lessonKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "lessonLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "stars": {
+          "type": "integer"
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dayKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "publicRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "studentId",
+        "studentName",
+        "avatarId",
+        "lessonKey",
+        "lessonLabel",
+        "stars",
+        "comment",
+        "dayKey",
+        "publicRead",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Optional delegated teacher/admin UID document.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/classroom_config/{configId}": {
+      "schema": { "$ref": "#/entities/ClassroomConfig" },
+      "description": "Singleton classroom homework assignment and star goal document (configId == 'main')."
+    },
+    "/students_public/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentPublic" },
+      "description": "Non-PII student roster and learning progress synced in real time across devices."
+    },
+    "/students_private/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentPrivate" },
+      "description": "Admin-only student/parent secret codes and login identifiers (strictly isolated PII/secrets)."
+    },
+    "/student_code_index/{codeHash}": {
+      "schema": { "$ref": "#/entities/CodeLookupEntry" },
+      "description": "Non-enumerable SHA-256 point lookup for student secret codes and credentials."
+    },
+    "/parent_code_index/{codeHash}": {
+      "schema": { "$ref": "#/entities/CodeLookupEntry" },
+      "description": "Non-enumerable SHA-256 point lookup for parent secret codes and credentials."
+    },
+    "/lesson_ratings/{ratingId}": {
+      "schema": { "$ref": "#/entities/LessonRating" },
+      "description": "Student 1-5 star ratings for lessons."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Delegated teacher/admin UIDs managed strictly by existing admins."
+    }
+  }
+}

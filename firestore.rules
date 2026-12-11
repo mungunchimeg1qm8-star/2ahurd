@@ -1,0 +1,364 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHashId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedTeacher() {
+      return isVerifiedEmail()
+        && request.auth.token.email == 'mungunchimeg1qm8@moes.edu.mn';
+    }
+
+    function isAdmin() {
+      return isBootstrappedTeacher()
+        || (isVerifiedEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isNonNegInt(val, maxVal) {
+      return val is int && val >= 0 && val <= maxVal;
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isBoundedIntList(listVal, maxSize) {
+      return listVal is list
+        && listVal.size() <= maxSize
+        && (listVal.size() == 0 || listVal[0] is int);
+    }
+
+    function isBoundedStringList(listVal, maxSize) {
+      return listVal is list
+        && listVal.size() <= maxSize
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 32));
+    }
+
+    function isBoundedMapList(listVal, maxSize) {
+      return listVal is list
+        && listVal.size() <= maxSize
+        && (listVal.size() == 0 || listVal[0] is map);
+    }
+
+    function isValidDailyAssignment(assign) {
+      return assign == null
+        || (
+          assign is map
+          && assign.keys().hasAll(['tables', 'title', 'updatedAt'])
+          && assign.keys().hasOnly(['tables', 'title', 'updatedAt'])
+          && isBoundedIntList(assign.tables, 10)
+          && assign.title is string && assign.title.size() <= 120
+          && assign.updatedAt is string && assign.updatedAt.size() <= 40
+        );
+    }
+
+    function isValidClassroomConfig(data) {
+      return data is map
+        && data.keys().hasAll(['classStarGoal', 'updatedAt'])
+        && data.keys().hasOnly(['dailyAssignment', 'classStarGoal', 'updatedAt'])
+        && (!('dailyAssignment' in data) || isValidDailyAssignment(data.dailyAssignment))
+        && data.classStarGoal is int
+        && data.classStarGoal >= 10
+        && data.classStarGoal <= 100000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAssignmentProgress(ap) {
+      return ap == null
+        || (
+          ap is map
+          && ap.keys().hasAll(['assignmentUpdatedAt', 'correctCount', 'wrongCount', 'tablesSolved'])
+          && ap.keys().hasOnly(['assignmentUpdatedAt', 'correctCount', 'wrongCount', 'tablesSolved'])
+          && ap.assignmentUpdatedAt is string && ap.assignmentUpdatedAt.size() <= 40
+          && isNonNegInt(ap.correctCount, 10000)
+          && isNonNegInt(ap.wrongCount, 10000)
+          && ap.tablesSolved is map && ap.tablesSolved.size() <= 15
+        );
+    }
+
+    function isValidStudentPublic(data, studentId) {
+      return data is map
+        && data.keys().hasAll([
+          'id', 'name', 'avatarId', 'completedTables', 'verifiedTables',
+          'tableCorrectCounts', 'missionCompletions', 'mistakeCounts',
+          'mistakeHistory', 'taskMistakeCounts', 'recentMistakes',
+          'assignmentProgress', 'activeDays', 'dailyStats',
+          'quizHighScore', 'quizBestStreak', 'quizBestStars',
+          'totalCorrectAnswers', 'earnedStars', 'teacherStars',
+          'parentStars', 'totalStarsEarned', 'starGifts', 'wishNote',
+          'gamesPlayed', 'lastActivity', 'recentActivities',
+          'publicRead', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'avatarId', 'completedTables', 'verifiedTables',
+          'tableCorrectCounts', 'missionCompletions', 'mistakeCounts',
+          'mistakeHistory', 'taskMistakeCounts', 'recentMistakes',
+          'assignmentProgress', 'activeDays', 'dailyStats',
+          'quizHighScore', 'quizBestStreak', 'quizBestStars',
+          'totalCorrectAnswers', 'earnedStars', 'teacherStars',
+          'parentStars', 'totalStarsEarned', 'starGifts', 'wishNote',
+          'gamesPlayed', 'lastActivity', 'recentActivities',
+          'publicRead', 'createdAt', 'updatedAt'
+        ])
+        && data.id == studentId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.avatarId is string && data.avatarId.size() >= 1 && data.avatarId.size() <= 32
+        && isBoundedIntList(data.completedTables, 10)
+        && isBoundedIntList(data.verifiedTables, 10)
+        && data.tableCorrectCounts is map && data.tableCorrectCounts.size() <= 15
+        && data.missionCompletions is map && data.missionCompletions.size() <= 20
+        && data.mistakeCounts is map && data.mistakeCounts.size() <= 120
+        && data.mistakeHistory is map && data.mistakeHistory.size() <= 120
+        && data.taskMistakeCounts is map && data.taskMistakeCounts.size() <= 50
+        && isBoundedMapList(data.recentMistakes, 25)
+        && isValidAssignmentProgress(data.assignmentProgress)
+        && isBoundedStringList(data.activeDays, 60)
+        && data.dailyStats is map && data.dailyStats.size() <= 30
+        && isNonNegInt(data.quizHighScore, 500)
+        && isNonNegInt(data.quizBestStreak, 500)
+        && isNonNegInt(data.quizBestStars, 3)
+        && isNonNegInt(data.totalCorrectAnswers, 50000)
+        && isNonNegInt(data.earnedStars, 50000)
+        && isNonNegInt(data.teacherStars, 50000)
+        && isNonNegInt(data.parentStars, 50000)
+        && data.totalStarsEarned is int
+        && data.totalStarsEarned == data.earnedStars + data.teacherStars + data.parentStars
+        && isBoundedMapList(data.starGifts, 20)
+        && data.wishNote is string && data.wishNote.size() <= 80
+        && isNonNegInt(data.gamesPlayed, 10000)
+        && data.lastActivity is string && data.lastActivity.size() <= 120
+        && isBoundedMapList(data.recentActivities, 12)
+        && data.publicRead == true
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidStudentProgressAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'avatarId', 'completedTables', 'verifiedTables',
+          'tableCorrectCounts', 'missionCompletions', 'mistakeCounts',
+          'mistakeHistory', 'taskMistakeCounts', 'recentMistakes',
+          'assignmentProgress', 'activeDays', 'dailyStats',
+          'quizHighScore', 'quizBestStreak', 'quizBestStars',
+          'totalCorrectAnswers', 'earnedStars', 'totalStarsEarned',
+          'wishNote', 'gamesPlayed', 'lastActivity', 'recentActivities',
+          'updatedAt'
+        ])
+        && incoming().id == existing().id
+        && incoming().name == existing().name
+        && incoming().teacherStars == existing().teacherStars
+        && incoming().parentStars == existing().parentStars
+        && incoming().starGifts == existing().starGifts
+        && incoming().publicRead == existing().publicRead
+        && incoming().createdAt == existing().createdAt
+        && incoming().earnedStars >= existing().earnedStars
+        && incoming().earnedStars <= existing().earnedStars + 100
+        && incoming().totalCorrectAnswers >= existing().totalCorrectAnswers
+        && incoming().totalCorrectAnswers <= existing().totalCorrectAnswers + 500
+        && incoming().gamesPlayed >= existing().gamesPlayed
+        && incoming().gamesPlayed <= existing().gamesPlayed + 50
+        && incoming().quizHighScore >= existing().quizHighScore
+        && incoming().quizBestStreak >= existing().quizBestStreak
+        && incoming().quizBestStars >= existing().quizBestStars
+        && incoming().verifiedTables.size() >= existing().verifiedTables.size();
+    }
+
+    function isValidParentGiftAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'parentStars', 'totalStarsEarned', 'starGifts', 'updatedAt'
+        ])
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().parentStars >= existing().parentStars + 1
+        && incoming().parentStars <= existing().parentStars + 5
+        && incoming().starGifts.size() >= existing().starGifts.size();
+    }
+
+    function isValidStudentPrivate(data, studentId) {
+      return data is map
+        && data.keys().hasAll([
+          'studentId', 'name', 'studentCode', 'parentCode',
+          'studentLogin', 'parentLogin', 'hasStudentPassword',
+          'hasParentPassword', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'name', 'studentCode', 'parentCode',
+          'studentLogin', 'parentLogin', 'hasStudentPassword',
+          'hasParentPassword', 'createdAt', 'updatedAt'
+        ])
+        && data.studentId == studentId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.studentCode is string && data.studentCode.matches('^[0-9]{4,8}$')
+        && data.parentCode is string && data.parentCode.matches('^[0-9]{4,8}$')
+        && isNullableString(data.studentLogin, 64)
+        && isNullableString(data.parentLogin, 64)
+        && data.hasStudentPassword is bool
+        && data.hasParentPassword is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCodeLookup(data) {
+      return data is map
+        && data.keys().hasAll(['studentId', 'kind', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studentId', 'kind', 'createdAt', 'updatedAt'])
+        && isValidId(data.studentId)
+        && data.kind in ['code', 'cred']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLessonRating(data, ratingId) {
+      return data is map
+        && data.keys().hasAll([
+          'id', 'studentId', 'studentName', 'avatarId',
+          'lessonKey', 'lessonLabel', 'stars', 'comment',
+          'dayKey', 'publicRead', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'studentName', 'avatarId',
+          'lessonKey', 'lessonLabel', 'stars', 'comment',
+          'dayKey', 'publicRead', 'createdAt', 'updatedAt'
+        ])
+        && data.id == ratingId
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 60
+        && data.avatarId is string && data.avatarId.size() >= 1 && data.avatarId.size() <= 32
+        && data.lessonKey is string && data.lessonKey.size() >= 1 && data.lessonKey.size() <= 40
+        && data.lessonLabel is string && data.lessonLabel.size() >= 1 && data.lessonLabel.size() <= 60
+        && data.stars is int && data.stars >= 1 && data.stars <= 5
+        && data.comment is string && data.comment.size() <= 120
+        && data.dayKey is string && data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.publicRead == true
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    match /classroom_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'main';
+      allow list: if false;
+      allow create, update: if isValidId(configId)
+        && configId == 'main'
+        && isValidClassroomConfig(incoming())
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /students_public/{studentId} {
+      allow get: if isValidId(studentId);
+      allow list: if resource.data.publicRead == true;
+      allow create: if isValidId(studentId)
+        && isValidStudentPublic(incoming(), studentId)
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(studentId)
+        && isValidStudentPublic(incoming(), studentId)
+        && (
+          (isAdmin() && incoming().createdAt == existing().createdAt)
+          || isValidStudentProgressAction()
+          || isValidParentGiftAction()
+        );
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    match /students_private/{studentId} {
+      allow get: if isValidId(studentId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(studentId)
+        && isValidStudentPrivate(incoming(), studentId)
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(studentId)
+        && isValidStudentPrivate(incoming(), studentId)
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    match /student_code_index/{codeHash} {
+      allow get: if isValidHashId(codeHash);
+      allow list: if false;
+      allow create: if isValidHashId(codeHash)
+        && isValidCodeLookup(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidHashId(codeHash)
+        && isValidCodeLookup(incoming())
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isValidHashId(codeHash) && isAdmin();
+    }
+
+    match /parent_code_index/{codeHash} {
+      allow get: if isValidHashId(codeHash);
+      allow list: if false;
+      allow create: if isValidHashId(codeHash)
+        && isValidCodeLookup(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidHashId(codeHash)
+        && isValidCodeLookup(incoming())
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isValidHashId(codeHash) && isAdmin();
+    }
+
+    match /lesson_ratings/{ratingId} {
+      allow get: if isValidId(ratingId);
+      allow list: if resource.data.publicRead == true;
+      allow create: if isValidId(ratingId)
+        && isValidLessonRating(incoming(), ratingId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/students_public/$(incoming().studentId));
+      allow update: if isValidId(ratingId)
+        && isValidLessonRating(incoming(), ratingId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().studentId == existing().studentId
+        && incoming().lessonKey == existing().lessonKey
+        && incoming().dayKey == existing().dayKey
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stars', 'comment', 'studentName', 'avatarId', 'lessonLabel', 'updatedAt']);
+      allow delete: if isValidId(ratingId) && isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(adminUid)
+        && incoming().keys().hasAll(['email', 'createdAt'])
+        && incoming().keys().hasOnly(['email', 'createdAt'])
+        && incoming().email is string && incoming().email.size() <= 120
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+  }
+}

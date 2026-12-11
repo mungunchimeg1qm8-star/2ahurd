@@ -23,15 +23,38 @@ import {
   AlertTriangle,
   Clock,
   Download,
+  Eye,
+  EyeOff,
+  Award,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { ALL_TABLES, STAR_MISSIONS, getAvatarById } from '../data/tables';
 import {
   DailyAssignment,
   MistakeLogItem,
   AssignmentProgress,
+  LessonRatingItem,
+  LessonRatingSummary,
+  DailyStatEntry,
   calculateDailyStreak,
 } from '../utils/storage';
 import { sound } from '../utils/sound';
+import { TeacherDailyCharts } from './TeacherDailyCharts';
+import { CertificateModal } from './CertificateModal';
+import { TeacherReportExport } from './TeacherReportExport';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  PRIMARY_TEACHER_EMAIL,
+  signInTeacherWithGoogle,
+  signOutTeacherFromGoogle,
+} from '../firebase';
+import {
+  checkLocalLegacyStudentCount,
+  cloudFetch as fetch,
+  migrateLocalRosterToCloud,
+  subscribeTeacherClassroom,
+} from '../services/classroomCloud';
 
 interface ActivityItem {
   id: string;
@@ -66,6 +89,7 @@ export interface StudentSummary {
   recentMistakes?: MistakeLogItem[];
   assignmentProgress?: AssignmentProgress | null;
   activeDays?: string[];
+  dailyStats?: Record<string, DailyStatEntry>;
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -128,14 +152,25 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onRosterUpdated,
 }) => {
   const [isConfigured, setIsConfigured] = useState<boolean | null>(null);
+  const [managedByEnv, setManagedByEnv] = useState<boolean>(false);
   const [passcodeInput, setPasscodeInput] = useState<string>('');
+  const [showPasscode, setShowPasscode] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(false);
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
   const [hasLoadedStudents, setHasLoadedStudents] = useState<boolean>(false);
-  const [storageMode, setStorageMode] = useState<'postgres' | 'file' | null>(null);
+  const [storageMode, setStorageMode] = useState<
+    'postgres' | 'file' | 'firestore' | null
+  >('firestore');
+  const [legacyLocalCount, setLegacyLocalCount] = useState<number>(0);
+  const [migratePasscode, setMigratePasscode] = useState<string>('');
+  const [migratingLegacy, setMigratingLegacy] = useState<boolean>(false);
+  const [migrateMessage, setMigrateMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [backupBusy, setBackupBusy] = useState<boolean>(false);
   const [backupFeedback, setBackupFeedback] = useState<{
     type: 'success' | 'error';
@@ -148,6 +183,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [copiedParentId, setCopiedParentId] = useState<string | null>(null);
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showCertificateModal, setShowCertificateModal] = useState<boolean>(false);
+  const [showReportModal, setShowReportModal] = useState<boolean>(false);
 
   // Per-student credential edit state
   const [editingCredId, setEditingCredId] = useState<string | null>(null);
@@ -196,7 +233,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   } | null>(null);
 
   // Teacher workspace tabs & progress evaluation filters
-  const [activeTab, setActiveTab] = useState<'progress' | 'manage'>('progress');
+  const [activeTab, setActiveTab] = useState<'progress' | 'manage' | 'ratings'>('progress');
+  const [lessonRatings, setLessonRatings] = useState<LessonRatingItem[]>([]);
+  const [lessonRatingSummary, setLessonRatingSummary] =
+    useState<LessonRatingSummary | null>(null);
+  const [ratingLessonFilter, setRatingLessonFilter] = useState<string>('all');
   const [progressFilter, setProgressFilter] = useState<
     | 'all'
     | 'assign_done'
@@ -247,15 +288,23 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       if (res.ok) {
         const data = (await res.json()) as {
           configured?: boolean;
-          storageMode?: 'postgres' | 'file';
+          managedByEnv?: boolean;
+          storageMode?: 'postgres' | 'file' | 'firestore';
         };
         setIsConfigured(Boolean(data.configured));
-        if (data.storageMode === 'postgres' || data.storageMode === 'file') {
+        setManagedByEnv(Boolean(data.managedByEnv));
+        if (
+          data.storageMode === 'postgres' ||
+          data.storageMode === 'file' ||
+          data.storageMode === 'firestore'
+        ) {
           setStorageMode(data.storageMode);
         }
+        return;
       }
+      setAuthError('Серверийн төлөв шалгахад алдаа гарлаа.');
     } catch {
-      setIsConfigured(true);
+      setAuthError('Сервертэй холбогдож чадсангүй.');
     }
   }, []);
 
@@ -275,16 +324,25 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         return;
       }
       if (!res.ok) {
-        setFetchError('Сурагчдын мэдээллийг татахад алдаа гарлаа.');
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        setFetchError(errBody.error || 'Сурагчдын мэдээллийг татахад алдаа гарлаа.');
         return;
       }
       const data = (await res.json()) as {
         students: StudentSummary[];
         dailyAssignment?: DailyAssignment | null;
         classStarGoal?: number;
-        storageMode?: 'postgres' | 'file';
+        lessonRatings?: LessonRatingItem[];
+        lessonRatingSummary?: LessonRatingSummary;
+        storageMode?: 'postgres' | 'file' | 'firestore';
       };
       setStudents(Array.isArray(data.students) ? data.students : []);
+      if (Array.isArray(data.lessonRatings)) {
+        setLessonRatings(data.lessonRatings);
+      }
+      if (data.lessonRatingSummary) {
+        setLessonRatingSummary(data.lessonRatingSummary);
+      }
       if (data.storageMode === 'postgres' || data.storageMode === 'file') {
         setStorageMode(data.storageMode);
       }
@@ -313,12 +371,31 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   }, [teacherToken]);
 
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (user && user.emailVerified) {
+        onSetTeacherToken(`firebase:${user.uid}`);
+        setAuthError('');
+      } else {
+        onSetTeacherToken(null);
+      }
+    });
+    return unsubscribe;
+  }, [onSetTeacherToken]);
+
+  useEffect(() => {
     if (!isOpen) return;
     if (!teacherToken) {
       checkStatus();
-    } else {
-      fetchStudents();
+      return;
     }
+    void fetchStudents();
+    void checkLocalLegacyStudentCount().then((cnt) => setLegacyLocalCount(cnt));
+    const unsubscribeLive = subscribeTeacherClassroom(() => {
+      void fetchStudents();
+    });
+    return () => {
+      unsubscribeLive();
+    };
   }, [isOpen, teacherToken, checkStatus, fetchStudents]);
 
   if (!isOpen) return null;
@@ -327,7 +404,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     e.preventDefault();
     setAuthError('');
     const trimmed = passcodeInput.trim();
-    if (trimmed.length < 4) {
+    if (!trimmed) {
+      setAuthError('Нууц кодоо оруулна уу.');
+      return;
+    }
+    if (!isConfigured && trimmed.length < 4) {
       setAuthError('Нууц код дор хаяж 4 тэмдэгттэй байх ёстой.');
       return;
     }
@@ -343,12 +424,14 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       if (!res.ok || !data.token) {
         setAuthError(data.error || 'Нэвтрэхэд алдаа гарлаа.');
         if (res.status === 409) {
-          setIsConfigured(true);
+          setIsConfigured(endpoint === '/api/teacher/setup');
+          void checkStatus();
         }
         return;
       }
       sound.playCorrect();
       setPasscodeInput('');
+      setShowPasscode(false);
       onSetTeacherToken(data.token);
     } catch {
       setAuthError('Сервертэй холбогдоход алдаа гарлаа.');
@@ -1546,7 +1629,76 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
 
               {isConfigured === null ? (
-                <p className="text-sm text-slate-600 py-4">Ачаалж байна...</p>
+                <div className="py-4 space-y-3">
+                  {authError ? (
+                    <>
+                      <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                        {authError}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthError('');
+                          void checkStatus();
+                        }}
+                        className="px-4 py-2 rounded-xl bg-sky-500 text-white font-display font-bold text-sm hover:bg-sky-600 cursor-pointer"
+                      >
+                        Дахин шалгах
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-600">Ачаалж байна...</p>
+                  )}
+                </div>
+              ) : storageMode === 'firestore' ? (
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="font-display text-xl font-extrabold text-slate-900 mb-1">
+                      Багшийн Google эрхээр нэвтрэх
+                    </h3>
+                    <p className="text-sm text-slate-600">
+                      Сурагчдын нэрс, нууц код, од болон өдрийн графикийг бүх төхөөрөмж дээр бодит цагаар харахын тулд <span className="font-semibold text-slate-800">{PRIMARY_TEACHER_EMAIL}</span> хаягаар нэвтэрнэ үү.
+                    </p>
+                  </div>
+                  {authError && (
+                    <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 text-left">
+                      {authError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={async () => {
+                      sound.playPop();
+                      setAuthError('');
+                      setAuthLoading(true);
+                      try {
+                        const user = await signInTeacherWithGoogle();
+                        if (!user.emailVerified) {
+                          setAuthError('Баталгаажсан Google хаягаар нэвтэрнэ үү.');
+                          await signOutTeacherFromGoogle();
+                          return;
+                        }
+                        onSetTeacherToken(`firebase:${user.uid}`);
+                      } catch (err) {
+                        const code =
+                          err && typeof err === 'object' && 'code' in err
+                            ? String((err as { code?: unknown }).code)
+                            : '';
+                        if (code !== 'auth/popup-closed-by-user') {
+                          setAuthError(
+                            'Google нэвтрэлт амжилтгүй боллоо. Дахин оролдоно уу.'
+                          );
+                        }
+                      } finally {
+                        setAuthLoading(false);
+                      }
+                    }}
+                    className="w-full min-h-[48px] rounded-xl bg-slate-900 text-white font-display font-extrabold text-base hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    {authLoading ? 'Нэвтэрч байна...' : 'Google эрхээр нэвтрэх'}
+                  </button>
+                </div>
               ) : isConfigured ? (
                 <>
                   <h3 className="font-display text-xl font-extrabold text-slate-900 mb-1">
@@ -1567,7 +1719,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 </>
               )}
 
-              {isConfigured !== null && (
+              {isConfigured !== null && storageMode !== 'firestore' && (
                 <form onSubmit={handleAuthSubmit} className="space-y-3 text-left">
                   <div>
                     <label
@@ -1576,20 +1728,37 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     >
                       {isConfigured ? 'Нууц код' : 'Шинэ нууц код'}
                     </label>
-                    <input
-                      id="teacher-passcode-input"
-                      type="password"
-                      value={passcodeInput}
-                      onChange={(e) => setPasscodeInput(e.target.value)}
-                      placeholder="Жишээ нь: 2026"
-                      className="w-full min-h-[46px] px-4 rounded-xl border-2 border-slate-200 bg-white font-display font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
-                    />
+                    <div className="relative">
+                      <input
+                        id="teacher-passcode-input"
+                        type={showPasscode ? 'text' : 'password'}
+                        value={passcodeInput}
+                        onChange={(e) => setPasscodeInput(e.target.value)}
+                        placeholder="Жишээ нь: 2026"
+                        autoComplete={isConfigured ? 'current-password' : 'new-password'}
+                        className="w-full min-h-[46px] pl-4 pr-11 rounded-xl border-2 border-slate-200 bg-white font-display font-bold text-slate-900 focus:border-sky-400 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPasscode((prev) => !prev)}
+                        aria-label={showPasscode ? 'Нууц код нуух' : 'Нууц код харах'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
+                      >
+                        {showPasscode ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {authError && (
-                    <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                      {authError}
-                    </p>
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                        {authError}
+                      </p>
+                    </div>
                   )}
 
                   <button
@@ -1603,6 +1772,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       ? 'Нэвтрэх'
                       : 'Нууц код хадгалах ба нэвтрэх'}
                   </button>
+
+                  {isConfigured && managedByEnv && !authError && (
+                    <p className="text-[11px] text-center text-slate-500">
+                      Нууц код нь тохиргооны TEACHER_PASSCODE утгаар хамгаалагдсан байна.
+                    </p>
+                  )}
                 </form>
               )}
             </div>
@@ -1642,9 +1817,53 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   <Users className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>Нэрс ба эрх олгох</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playPop();
+                    setActiveTab('ratings');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-display font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    activeTab === 'ratings'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Star className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span>
+                    Хичээлийн үнэлгээ
+                    {lessonRatings.length > 0 ? ` (${lessonRatings.length})` : ''}
+                  </span>
+                </button>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {students.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setShowCertificateModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Award className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Батламж</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setShowReportModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Тайлан / Excel</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1663,6 +1882,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   type="button"
                   onClick={() => {
                     sound.playPop();
+                    void signOutTeacherFromGoogle();
                     onSetTeacherToken(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
@@ -1672,6 +1892,77 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 </button>
               </div>
             </div>
+
+            {storageMode === 'firestore' &&
+              hasLoadedStudents &&
+              students.length < legacyLocalCount && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 space-y-3">
+                  <div>
+                    <p className="font-display text-sm font-extrabold text-slate-900">
+                      Хуучин {legacyLocalCount} сурагчийн жагсаалтыг шинэ үүлэн сан руу шилжүүлэх
+                    </p>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Өмнө оруулсан сурагчдын нэр, 4 оронтой болон 5 оронтой нууц кодыг яг хэвээр нь Firebase үүлэн сан руу нэг удаа хуулахын тулд хуучин багшийн нууц кодоо оруулна уу.
+                    </p>
+                  </div>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!migratePasscode.trim()) return;
+                      setMigratingLegacy(true);
+                      setMigrateMessage(null);
+                      try {
+                        const res = await migrateLocalRosterToCloud(migratePasscode);
+                        setMigratePasscode('');
+                        setMigrateMessage({
+                          type: 'success',
+                          text: `${res.restoredCount} сурагч нууц кодтойгоо амжилттай үүлэн сан руу шилжлээ!`,
+                        });
+                        await fetchStudents();
+                      } catch (err) {
+                        setMigrateMessage({
+                          type: 'error',
+                          text:
+                            err instanceof Error
+                              ? err.message
+                              : 'Шилжүүлэхэд алдаа гарлаа.',
+                        });
+                      } finally {
+                        setMigratingLegacy(false);
+                      }
+                    }}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <input
+                      type="password"
+                      value={migratePasscode}
+                      onChange={(e) => setMigratePasscode(e.target.value)}
+                      placeholder="Хуучин багшийн нууц код"
+                      className="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={migratingLegacy || !migratePasscode.trim()}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-display font-extrabold text-xs sm:text-sm hover:bg-indigo-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      {migratingLegacy
+                        ? 'Шилжүүлж байна...'
+                        : `${legacyLocalCount} сурагчийг зөөх`}
+                    </button>
+                  </form>
+                  {migrateMessage && (
+                    <p
+                      className={`text-xs font-semibold ${
+                        migrateMessage.type === 'success'
+                          ? 'text-emerald-700'
+                          : 'text-rose-600'
+                      }`}
+                    >
+                      {migrateMessage.text}
+                    </p>
+                  )}
+                </div>
+              )}
 
             {storageMode === 'file' && (
               <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1718,6 +2009,195 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 {fetchError}
               </div>
             )}
+
+            {activeTab === 'ratings' && (() => {
+              const uniqueLessons = Array.from(
+                new Map(
+                  lessonRatings.map((r) => [r.lessonKey, r.lessonLabel])
+                ).entries()
+              );
+              const filteredRatings =
+                ratingLessonFilter === 'all'
+                  ? lessonRatings
+                  : lessonRatings.filter(
+                      (r) => r.lessonKey === ratingLessonFilter
+                    );
+              const total = filteredRatings.length;
+              const avg =
+                total > 0
+                  ? (
+                      filteredRatings.reduce((acc, r) => acc + r.stars, 0) / total
+                    ).toFixed(1)
+                  : lessonRatingSummary && lessonRatingSummary.totalCount > 0
+                  ? lessonRatingSummary.average.toFixed(1)
+                  : '0.0';
+              const dist: Record<1 | 2 | 3 | 4 | 5, number> = {
+                1: 0,
+                2: 0,
+                3: 0,
+                4: 0,
+                5: 0,
+              };
+              for (const r of filteredRatings) {
+                const s = Math.min(5, Math.max(1, Math.round(r.stars))) as
+                  | 1
+                  | 2
+                  | 3
+                  | 4
+                  | 5;
+                dist[s] += 1;
+              }
+              return (
+                <div className="space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-lg font-black text-slate-900">
+                        Сурагчдын хичээлийн үнэлгээ
+                      </h3>
+                      <p className="text-xs text-slate-600">
+                        Хүүхдүүд хичээл бүрт өгсөн 1–5 од болон сэтгэгдэл энд харагдана.
+                      </p>
+                    </div>
+                    {uniqueLessons.length > 0 && (
+                      <select
+                        value={ratingLessonFilter}
+                        onChange={(e) => setRatingLessonFilter(e.target.value)}
+                        aria-label="Хичээлээр шүүх"
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-bold text-slate-800 focus:border-sky-400 focus:outline-none cursor-pointer"
+                      >
+                        <option value="all">Бүх хичээл ({lessonRatings.length})</option>
+                        {uniqueLessons.map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-5 text-center flex flex-col items-center justify-center">
+                      <div className="text-xs font-bold text-amber-900 mb-1">
+                        Дундаж үнэлгээ
+                      </div>
+                      <div className="font-display text-4xl font-black text-slate-900 tabular-nums">
+                        {avg}
+                        <span className="text-lg text-slate-500 font-bold">/5</span>
+                      </div>
+                      <div className="flex items-center gap-0.5 mt-2">
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <Star
+                            key={n}
+                            className={`w-4 h-4 ${
+                              n <= Math.round(Number(avg))
+                                ? 'fill-amber-400 text-amber-500'
+                                : 'text-amber-200'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="bg-sky-50/70 border border-sky-200 rounded-2xl p-5 text-center flex flex-col items-center justify-center">
+                      <div className="text-xs font-bold text-sky-900 mb-1">
+                        Нийт үнэлгээ
+                      </div>
+                      <div className="font-display text-4xl font-black text-slate-900 tabular-nums">
+                        {total}
+                      </div>
+                      <div className="text-xs text-slate-600 mt-1">
+                        {uniqueLessons.length} төрлийн хичээл
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1.5">
+                      {([5, 4, 3, 2, 1] as const).map((starNum) => {
+                        const count = dist[starNum];
+                        const ratio = total > 0 ? count / total : 0;
+                        return (
+                          <div
+                            key={starNum}
+                            className="flex items-center gap-2 text-xs font-bold text-slate-700 tabular-nums"
+                          >
+                            <span className="w-8 shrink-0">{starNum} ★</span>
+                            <div className="flex-1 h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-amber-400 origin-left transition-transform duration-300"
+                                style={{ transform: `scaleX(${ratio})` }}
+                              />
+                            </div>
+                            <span className="w-6 text-right text-slate-500">
+                              {count}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {filteredRatings.length === 0 ? (
+                    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600">
+                      Одоогоор сурагчдын хичээлийн үнэлгээ ирээгүй байна. Сурагчид дэлгэцийн доод хэсэгт байрлах <strong>«Хичээлээ одоор үнэлээрэй»</strong> хэсгээс 1–5 од өгөхөд энд шууд харагдана.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl bg-white overflow-hidden">
+                      {filteredRatings.map((r) => (
+                        <div
+                          key={r.id}
+                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span className="text-2xl shrink-0" aria-hidden="true">
+                              {getAvatarById(r.avatarId).emoji}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                                <span className="font-display font-black text-slate-900">
+                                  {r.studentName}
+                                </span>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="text-xs font-semibold text-slate-600">
+                                  {r.lessonLabel}
+                                </span>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="text-xs text-slate-400 tabular-nums">
+                                  {formatTimeMn(r.createdAt)}
+                                </span>
+                              </div>
+                              {r.comment && (
+                                <p className="text-sm text-slate-700 mt-1">
+                                  “{r.comment}”
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0 pl-9 sm:pl-0 tabular-nums">
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <Star
+                                key={n}
+                                className={`w-4 h-4 ${
+                                  n <= r.stars
+                                    ? 'fill-amber-400 text-amber-500'
+                                    : 'text-slate-200'
+                                }`}
+                              />
+                            ))}
+                            <span className="ml-1 text-xs font-extrabold text-slate-800">
+                              {r.stars}/5
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {activeTab === 'progress' && (
               <div className="space-y-5">
@@ -1848,6 +2328,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* CLASS PROGRESS & DAILY EXERCISE/ASSIGNMENT CHARTS */}
+                    <TeacherDailyCharts
+                      students={students}
+                      dailyAssignment={currentAssignment}
+                      classStarGoal={classStarGoalInput}
+                    />
 
                     {/* ALL ASSIGNMENTS OVERVIEW (Daily Homework + 4 Star Missions + Quiz) */}
                     <section className="bg-indigo-50/65 border border-indigo-200 rounded-2xl p-4 space-y-3.5">
@@ -4691,6 +5178,19 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {showCertificateModal && (
+        <CertificateModal
+          students={students}
+          onClose={() => setShowCertificateModal(false)}
+        />
+      )}
+
+      {showReportModal && (
+        <TeacherReportExport
+          students={students}
+          onClose={() => setShowReportModal(false)}
+        />
       )}
     </div>
   );

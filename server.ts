@@ -149,6 +149,14 @@ interface AssignmentProgress {
   tablesSolved: Record<string, number>;
 }
 
+interface DailyStatEntry {
+  correct: number;
+  wrong: number;
+  stars: number;
+  games: number;
+  assignmentCorrect: number;
+}
+
 interface StudentRecord {
   id: string;
   name: string;
@@ -159,6 +167,7 @@ interface StudentRecord {
   parentLogin: string | null;
   parentPasswordHash: string | null;
   tokenHash: string;
+  sessionTokenHashes?: string[];
   avatarId: string;
   completedTables: number[];
   verifiedTables: number[];
@@ -170,6 +179,7 @@ interface StudentRecord {
   recentMistakes: MistakeLogItem[];
   assignmentProgress: AssignmentProgress | null;
   activeDays: string[];
+  dailyStats?: Record<string, DailyStatEntry>;
   quizHighScore: number;
   quizBestStreak: number;
   quizBestStars: number;
@@ -187,11 +197,24 @@ interface StudentRecord {
   createdAt: string;
 }
 
+interface LessonRatingRecord {
+  id: string;
+  studentId: string | null;
+  studentName: string;
+  avatarId: string;
+  lessonKey: string;
+  lessonLabel: string;
+  stars: number;
+  comment: string;
+  createdAt: string;
+}
+
 interface ClassroomStore {
   teacherPasscodeHash: string | null;
   dailyAssignment: DailyAssignment | null;
   classStarGoal: number;
   students: Record<string, StudentRecord>;
+  lessonRatings: LessonRatingRecord[];
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
@@ -223,6 +246,11 @@ function checkLoginRateLimit(req: Request, bucket: string): boolean {
   }
   entry.count += 1;
   return true;
+}
+
+function clearLoginRateLimit(req: Request, bucket: string): void {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  loginAttempts.delete(`${bucket}:${ip}`);
 }
 
 async function ensureDataDir(): Promise<void> {
@@ -288,6 +316,7 @@ function normalizeStore(parsed: Partial<ClassroomStore>): {
       parsed.students && typeof parsed.students === 'object'
         ? parsed.students
         : {},
+    lessonRatings: sanitizeLessonRatings(parsed.lessonRatings),
   };
 
   let mutated = false;
@@ -348,6 +377,7 @@ function normalizeStore(parsed: Partial<ClassroomStore>): {
       student.assignmentProgress
     );
     student.activeDays = sanitizeActiveDays(student.activeDays);
+    student.dailyStats = sanitizeDailyStats(student.dailyStats);
   }
 
   return { store, mutated };
@@ -359,6 +389,78 @@ function emptyStore(): ClassroomStore {
     dailyAssignment: null,
     classStarGoal: 500,
     students: {},
+    lessonRatings: [],
+  };
+}
+
+function sanitizeLessonRatings(raw: unknown): LessonRatingRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const result: LessonRatingRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const stars = Math.min(5, Math.max(1, clampNonNegInt(obj.stars, 5)));
+    if (typeof obj.stars !== 'number' || obj.stars < 1 || obj.stars > 5) continue;
+    const lessonKey =
+      typeof obj.lessonKey === 'string'
+        ? obj.lessonKey.replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 32)
+        : '';
+    const lessonLabel =
+      typeof obj.lessonLabel === 'string'
+        ? obj.lessonLabel.replace(/\s+/g, ' ').trim().slice(0, 60)
+        : '';
+    if (!lessonKey || !lessonLabel) continue;
+    result.push({
+      id:
+        typeof obj.id === 'string' && obj.id.trim()
+          ? obj.id.trim().slice(0, 64)
+          : crypto.randomUUID(),
+      studentId:
+        typeof obj.studentId === 'string' && obj.studentId.trim()
+          ? obj.studentId.trim().slice(0, 64)
+          : null,
+      studentName: sanitizeName(obj.studentName) || 'Сурагч',
+      avatarId: sanitizeAvatarId(obj.avatarId),
+      lessonKey,
+      lessonLabel,
+      stars,
+      comment:
+        typeof obj.comment === 'string'
+          ? obj.comment.replace(/\s+/g, ' ').trim().slice(0, 120)
+          : '',
+      createdAt:
+        typeof obj.createdAt === 'string' && obj.createdAt.trim()
+          ? obj.createdAt.trim().slice(0, 40)
+          : new Date().toISOString(),
+    });
+    if (result.length >= 200) break;
+  }
+  return result.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+function summarizeLessonRatings(ratings: LessonRatingRecord[]) {
+  const distribution: Record<1 | 2 | 3 | 4 | 5, number> = {
+    1: 0,
+    2: 0,
+    3: 0,
+    4: 0,
+    5: 0,
+  };
+  if (ratings.length === 0) {
+    return { average: 0, totalCount: 0, distribution };
+  }
+  let sum = 0;
+  for (const r of ratings) {
+    const s = Math.min(5, Math.max(1, Math.round(r.stars))) as 1 | 2 | 3 | 4 | 5;
+    distribution[s] += 1;
+    sum += s;
+  }
+  return {
+    average: Math.round((sum / ratings.length) * 10) / 10,
+    totalCount: ratings.length,
+    distribution,
   };
 }
 
@@ -730,6 +832,156 @@ function sanitizeActiveDays(raw: unknown): string[] {
   return Array.from(valid).sort().slice(-60);
 }
 
+function sanitizeDailyStats(raw: unknown): Record<string, DailyStatEntry> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: Array<[string, DailyStatEntry]> = [];
+  for (const [dateKey, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const obj = val as Record<string, unknown>;
+    const entry: DailyStatEntry = {
+      correct: clampNonNegInt(obj.correct, 10000),
+      wrong: clampNonNegInt(obj.wrong, 10000),
+      stars: clampNonNegInt(obj.stars, 5000),
+      games: clampNonNegInt(obj.games, 2000),
+      assignmentCorrect: clampNonNegInt(obj.assignmentCorrect, 5000),
+    };
+    if (
+      entry.correct > 0 ||
+      entry.wrong > 0 ||
+      entry.stars > 0 ||
+      entry.games > 0 ||
+      entry.assignmentCorrect > 0
+    ) {
+      entries.push([dateKey, entry]);
+    }
+  }
+  entries.sort((a, b) => a[0].localeCompare(b[0]));
+  const result: Record<string, DailyStatEntry> = {};
+  for (const [k, v] of entries.slice(-30)) {
+    result[k] = v;
+  }
+  return result;
+}
+
+function sumRecordValues(rec: Record<string, number> | undefined): number {
+  if (!rec) return 0;
+  let total = 0;
+  for (const val of Object.values(rec)) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      total += Math.floor(val);
+    }
+  }
+  return total;
+}
+
+function summarizeClassProgress(
+  students: StudentRecord[],
+  dailyAssignment: DailyAssignment | null
+) {
+  const today = getTodayUlaanbaatar();
+  const totalStudents = students.length;
+  if (totalStudents === 0) {
+    return {
+      totalStudents: 0,
+      activeStudents: 0,
+      activeToday: 0,
+      avgCompletedTables: 0,
+      masteryCount: 0,
+      practicingCount: 0,
+      notStartedCount: 0,
+      todayCorrect: 0,
+      todayStars: 0,
+    };
+  }
+  let completedSum = 0;
+  let activeStudents = 0;
+  let activeToday = 0;
+  let masteryCount = 0;
+  let practicingCount = 0;
+  let notStartedCount = 0;
+  let todayCorrect = 0;
+  let todayStars = 0;
+
+  for (const s of students) {
+    const count = (s.completedTables || []).length;
+    completedSum += count;
+    if (count >= 8) {
+      masteryCount += 1;
+    } else if (count >= 1) {
+      practicingCount += 1;
+    } else {
+      notStartedCount += 1;
+    }
+
+    if (
+      count > 0 ||
+      (s.totalCorrectAnswers || 0) > 0 ||
+      (s.gamesPlayed || 0) > 0 ||
+      (s.activeDays || []).length > 0
+    ) {
+      activeStudents += 1;
+    }
+
+    const todayEntry = s.dailyStats?.[today];
+    const hasTodayActive = Boolean(
+      todayEntry || (s.activeDays || []).includes(today)
+    );
+    if (hasTodayActive) {
+      activeToday += 1;
+    }
+    if (todayEntry) {
+      todayCorrect += todayEntry.correct;
+      todayStars += todayEntry.stars;
+    } else if (
+      hasTodayActive &&
+      dailyAssignment &&
+      s.assignmentProgress?.assignmentUpdatedAt === dailyAssignment.updatedAt
+    ) {
+      todayCorrect += s.assignmentProgress.correctCount || 0;
+    }
+  }
+
+  return {
+    totalStudents,
+    activeStudents,
+    activeToday,
+    avgCompletedTables: Math.round((completedSum / totalStudents) * 10) / 10,
+    masteryCount,
+    practicingCount,
+    notStartedCount,
+    todayCorrect,
+    todayStars,
+  };
+}
+
+function isValidStudentToken(
+  student: StudentRecord | undefined,
+  rawToken: string
+): boolean {
+  if (!student || !rawToken) return false;
+  const hashed = hashToken(rawToken);
+  if (student.tokenHash === hashed) return true;
+  if (
+    Array.isArray(student.sessionTokenHashes) &&
+    student.sessionTokenHashes.includes(hashed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function registerStudentToken(student: StudentRecord, rawToken: string): void {
+  const hashed = hashToken(rawToken);
+  const existing = Array.isArray(student.sessionTokenHashes)
+    ? student.sessionTokenHashes.filter((h) => typeof h === 'string' && h !== hashed)
+    : student.tokenHash && student.tokenHash !== hashed
+    ? [student.tokenHash]
+    : [];
+  student.tokenHash = hashed;
+  student.sessionTokenHashes = [hashed, ...existing].slice(0, 5);
+}
+
 function getTodayUlaanbaatar(): string {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -764,7 +1016,15 @@ function sanitizeWishNote(raw: unknown): string {
 }
 
 function getEnvTeacherPasscode(): string {
-  return (process.env.TEACHER_PASSCODE || '').trim();
+  let raw = (process.env.TEACHER_PASSCODE || '').trim().normalize('NFC');
+  if (
+    raw.length >= 2 &&
+    ((raw.startsWith('"') && raw.endsWith('"')) ||
+      (raw.startsWith("'") && raw.endsWith("'")))
+  ) {
+    raw = raw.slice(1, -1).trim();
+  }
+  return raw;
 }
 
 function toTeacherStudentSummary(record: StudentRecord) {
@@ -788,6 +1048,7 @@ function toTeacherStudentSummary(record: StudentRecord) {
     recentMistakes: record.recentMistakes || [],
     assignmentProgress: record.assignmentProgress || null,
     activeDays: record.activeDays || [],
+    dailyStats: sanitizeDailyStats(record.dailyStats),
     quizHighScore: record.quizHighScore,
     quizBestStreak: record.quizBestStreak,
     quizBestStars: record.quizBestStars,
@@ -893,6 +1154,11 @@ async function createApp() {
         totalStudents: allStudents.length,
         topStudents,
         rosterStudents,
+        lessonRatingSummary: summarizeLessonRatings(store.lessonRatings || []),
+        classProgressSummary: summarizeClassProgress(
+          allStudents,
+          store.dailyAssignment
+        ),
       });
     } catch {
       res.status(500).json({ error: 'Ангийн мэдээлэл уншихад алдаа гарлаа.' });
@@ -914,8 +1180,8 @@ async function createApp() {
       const code =
         typeof req.body?.code === 'string' ? req.body.code.trim() : '';
 
-      const store = await readStore();
-      let student: StudentRecord | undefined;
+      const selectedStudentId =
+        typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
 
       if (identifier || password) {
         if (!isValidLoginIdentifier(identifier) || !password) {
@@ -924,59 +1190,72 @@ async function createApp() {
           });
           return;
         }
-        student = Object.values(store.students).find(
-          (s) => s.studentLogin === identifier
-        );
-        if (
-          !student ||
-          !student.studentPasswordHash ||
-          !verifyHashedSecret(password, student.studentPasswordHash)
-        ) {
-          res.status(401).json({
-            error: 'Нэвтрэх нэр/утасны дугаар эсвэл нууц үг буруу байна.',
-          });
-          return;
-        }
-      } else {
-        if (!/^\d{4,8}$/.test(code)) {
-          res.status(400).json({ error: 'Сурагчийн 4 оронтой кодоо зөв оруулна уу.' });
-          return;
-        }
-        const selectedStudentId =
-          typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
-        student = Object.values(store.students).find(
-          (s) => s.studentCode === code
-        );
-        if (!student) {
-          res.status(401).json({
-            error: 'Сурагчийн код олдсонгүй. Багшаасаа кодоо шалгаарай.',
-          });
-          return;
-        }
-        if (selectedStudentId && student.id !== selectedStudentId) {
-          res.status(401).json({
-            error: 'Энэ нууц код сонгосон сурагчийнх биш байна. Нэр эсвэл кодоо шалгана уу.',
-          });
-          return;
-        }
+      } else if (!/^\d{4,8}$/.test(code)) {
+        res.status(400).json({ error: 'Сурагчийн 4 оронтой кодоо зөв оруулна уу.' });
+        return;
       }
 
-      const newToken = crypto.randomBytes(24).toString('hex');
-      const now = new Date().toISOString();
-      student.tokenHash = hashToken(newToken);
-      student.updatedAt = now;
-      if (student.lastActivity === 'Багш нэрсийн жагсаалтад нэмлээ') {
-        student.lastActivity = 'Нэвтэрч эхэллээ';
-        student.recentActivities = [
-          {
-            id: crypto.randomUUID(),
-            text: 'Системд нэвтэрч эхэллээ',
-            timestamp: now,
-          },
-          ...student.recentActivities,
-        ].slice(0, 12);
+      const loginOutcome = await withStoreMutation(async () => {
+        const store = await readStore();
+        let found: StudentRecord | undefined;
+
+        if (identifier || password) {
+          found = Object.values(store.students).find(
+            (s) => s.studentLogin === identifier
+          );
+          if (
+            !found ||
+            !found.studentPasswordHash ||
+            !verifyHashedSecret(password, found.studentPasswordHash)
+          ) {
+            return {
+              errorStatus: 401 as const,
+              error: 'Нэвтрэх нэр/утасны дугаар эсвэл нууц үг буруу байна.',
+            };
+          }
+        } else {
+          found = Object.values(store.students).find(
+            (s) => s.studentCode === code
+          );
+          if (!found) {
+            return {
+              errorStatus: 401 as const,
+              error: 'Сурагчийн код олдсонгүй. Багшаасаа кодоо шалгаарай.',
+            };
+          }
+          if (selectedStudentId && found.id !== selectedStudentId) {
+            return {
+              errorStatus: 401 as const,
+              error:
+                'Энэ нууц код сонгосон сурагчийнх биш байна. Нэр эсвэл кодоо шалгана уу.',
+            };
+          }
+        }
+
+        const token = crypto.randomBytes(24).toString('hex');
+        const now = new Date().toISOString();
+        registerStudentToken(found, token);
+        found.updatedAt = now;
+        if (found.lastActivity === 'Багш нэрсийн жагсаалтад нэмлээ') {
+          found.lastActivity = 'Нэвтэрч эхэллээ';
+          found.recentActivities = [
+            {
+              id: crypto.randomUUID(),
+              text: 'Системд нэвтэрч эхэллээ',
+              timestamp: now,
+            },
+            ...found.recentActivities,
+          ].slice(0, 12);
+        }
+        await writeStore(store);
+        return { errorStatus: null, student: found, newToken: token };
+      });
+
+      if (loginOutcome.errorStatus !== null) {
+        res.status(loginOutcome.errorStatus).json({ error: loginOutcome.error });
+        return;
       }
-      await writeStore(store);
+      const { student, newToken } = loginOutcome;
 
       res.json({
         studentId: student.id,
@@ -1171,7 +1450,7 @@ async function createApp() {
 
       const store = await readStore();
       const student = store.students[studentId];
-      if (!student || student.tokenHash !== hashToken(studentToken)) {
+      if (!isValidStudentToken(student, studentToken)) {
         res.status(401).json({ error: 'Сурагчийн эрх таарахгүй байна.' });
         return;
       }
@@ -1219,7 +1498,7 @@ async function createApp() {
       const syncResult = await withStoreMutation(async () => {
       const store = await readStore();
       const student = store.students[studentId];
-      if (!student || student.tokenHash !== hashToken(studentToken)) {
+      if (!isValidStudentToken(student, studentToken)) {
         return { unauthorized: true as const };
       }
 
@@ -1273,6 +1552,15 @@ async function createApp() {
       for (const [mId, count] of Object.entries(incomingMissions)) {
         mergedMissions[mId] = Math.max(mergedMissions[mId] || 0, count);
       }
+
+      const todayKey = getTodayUlaanbaatar();
+      const prevTotalCorrect = student.totalCorrectAnswers || 0;
+      const prevMistakeHistoryTotal = sumRecordValues(student.mistakeHistory);
+      const prevEarnedStars = student.earnedStars || 0;
+      const prevGamesPlayed = student.gamesPlayed || 0;
+      const prevAssignUpdatedAt =
+        student.assignmentProgress?.assignmentUpdatedAt || null;
+      const prevAssignCorrect = student.assignmentProgress?.correctCount || 0;
 
       const daySet = new Set<string>([
         ...(student.activeDays || []),
@@ -1369,7 +1657,13 @@ async function createApp() {
       student.verifiedTables = Array.from(
         new Set([...(student.verifiedTables || []), ...verifiedTables])
       ).sort((a, b) => a - b);
-      student.tableCorrectCounts = tableCorrectCounts;
+      const mergedTableCounts: Record<string, number> = {
+        ...(student.tableCorrectCounts || {}),
+      };
+      for (const [tblKey, cnt] of Object.entries(tableCorrectCounts)) {
+        mergedTableCounts[tblKey] = Math.max(mergedTableCounts[tblKey] || 0, cnt);
+      }
+      student.tableCorrectCounts = mergedTableCounts;
       student.missionCompletions = mergedMissions;
       student.quizHighScore = Math.max(student.quizHighScore, quizHighScore);
       student.quizBestStreak = Math.max(student.quizBestStreak, quizBestStreak);
@@ -1382,6 +1676,64 @@ async function createApp() {
       student.totalStarsEarned =
         student.earnedStars + student.teacherStars + student.parentStars;
       student.gamesPlayed = Math.max(student.gamesPlayed, gamesPlayed);
+
+      const deltaCorrect = Math.max(
+        0,
+        student.totalCorrectAnswers - prevTotalCorrect
+      );
+      const deltaWrong = Math.max(
+        0,
+        sumRecordValues(student.mistakeHistory) - prevMistakeHistoryTotal
+      );
+      const deltaStars = Math.max(0, student.earnedStars - prevEarnedStars);
+      const deltaGames = Math.max(0, student.gamesPlayed - prevGamesPlayed);
+      let deltaAssignCorrect = 0;
+      if (student.assignmentProgress) {
+        if (
+          student.assignmentProgress.assignmentUpdatedAt === prevAssignUpdatedAt
+        ) {
+          deltaAssignCorrect = Math.max(
+            0,
+            student.assignmentProgress.correctCount - prevAssignCorrect
+          );
+        } else {
+          deltaAssignCorrect = Math.max(
+            0,
+            student.assignmentProgress.correctCount
+          );
+        }
+      }
+
+      if (
+        deltaCorrect > 0 ||
+        deltaWrong > 0 ||
+        deltaStars > 0 ||
+        deltaGames > 0 ||
+        deltaAssignCorrect > 0
+      ) {
+        const nextDaily = sanitizeDailyStats(student.dailyStats);
+        const curDay = nextDaily[todayKey] || {
+          correct: 0,
+          wrong: 0,
+          stars: 0,
+          games: 0,
+          assignmentCorrect: 0,
+        };
+        nextDaily[todayKey] = {
+          correct: clampNonNegInt(curDay.correct + deltaCorrect, 10000),
+          wrong: clampNonNegInt(curDay.wrong + deltaWrong, 10000),
+          stars: clampNonNegInt(curDay.stars + deltaStars, 5000),
+          games: clampNonNegInt(curDay.games + deltaGames, 2000),
+          assignmentCorrect: clampNonNegInt(
+            curDay.assignmentCorrect + deltaAssignCorrect,
+            5000
+          ),
+        };
+        student.dailyStats = sanitizeDailyStats(nextDaily);
+        daySet.add(todayKey);
+        student.activeDays = Array.from(daySet).sort().slice(-60);
+      }
+
       student.updatedAt = now;
 
       if (activityText) {
@@ -1428,6 +1780,113 @@ async function createApp() {
       res.json(syncResult.payload);
     } catch {
       res.status(500).json({ error: 'Явц хадгалахад алдаа гарлаа.' });
+    }
+  });
+
+  // Student submits a 1-5 star lesson rating
+  app.post('/api/student/lesson-rating', async (req: Request, res: Response) => {
+    try {
+      const studentId =
+        typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+      const studentToken =
+        typeof req.body?.studentToken === 'string'
+          ? req.body.studentToken.trim()
+          : '';
+      if (!studentId || !studentToken) {
+        res.status(401).json({ error: 'Сурагчийн эрх баталгаажаагүй байна.' });
+        return;
+      }
+
+      const rawStars = Number(req.body?.stars);
+      if (!Number.isInteger(rawStars) || rawStars < 1 || rawStars > 5) {
+        res.status(400).json({ error: '1-ээс 5 хүртэлх од сонгоно уу.' });
+        return;
+      }
+
+      const lessonKey =
+        typeof req.body?.lessonKey === 'string'
+          ? req.body.lessonKey.replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 32)
+          : 'today';
+      const lessonLabel =
+        typeof req.body?.lessonLabel === 'string'
+          ? req.body.lessonLabel.replace(/\s+/g, ' ').trim().slice(0, 60)
+          : 'Өнөөдрийн хичээл';
+      const comment =
+        typeof req.body?.comment === 'string'
+          ? req.body.comment.replace(/\s+/g, ' ').trim().slice(0, 120)
+          : '';
+
+      if (!lessonKey || !lessonLabel) {
+        res.status(400).json({ error: 'Хичээлээ сонгоно уу.' });
+        return;
+      }
+
+      const outcome = await withStoreMutation(async () => {
+        const store = await readStore();
+        const student = store.students[studentId];
+        if (!isValidStudentToken(student, studentToken)) {
+          return { unauthorized: true as const };
+        }
+
+        const now = new Date().toISOString();
+        const today = getTodayUlaanbaatar();
+        const ratings = Array.isArray(store.lessonRatings)
+          ? [...store.lessonRatings]
+          : [];
+
+        const existingIdx = ratings.findIndex(
+          (r) =>
+            r.studentId === student.id &&
+            r.lessonKey === lessonKey &&
+            r.createdAt.slice(0, 10) === today
+        );
+
+        const savedRecord: LessonRatingRecord = {
+          id: existingIdx >= 0 ? ratings[existingIdx].id : crypto.randomUUID(),
+          studentId: student.id,
+          studentName: student.name,
+          avatarId: student.avatarId || 'owl',
+          lessonKey,
+          lessonLabel,
+          stars: rawStars,
+          comment,
+          createdAt: now,
+        };
+
+        if (existingIdx >= 0) {
+          ratings.splice(existingIdx, 1);
+        }
+        ratings.unshift(savedRecord);
+        store.lessonRatings = ratings.slice(0, 200);
+
+        const note = `⭐ «${lessonLabel}» хичээлд ${rawStars}/5 од өглөө`;
+        student.lastActivity = note;
+        student.updatedAt = now;
+        student.recentActivities = [
+          { id: crypto.randomUUID(), text: note, timestamp: now },
+          ...student.recentActivities,
+        ].slice(0, 12);
+
+        await writeStore(store);
+        return {
+          unauthorized: false as const,
+          rating: savedRecord,
+          summary: summarizeLessonRatings(store.lessonRatings),
+        };
+      });
+
+      if (outcome.unauthorized) {
+        res.status(401).json({ error: 'Сурагчийн эрх таарахгүй байна.' });
+        return;
+      }
+
+      res.status(201).json({
+        ok: true,
+        rating: outcome.rating,
+        summary: outcome.summary,
+      });
+    } catch {
+      res.status(500).json({ error: 'Хичээлийн үнэлгээ хадгалахад алдаа гарлаа.' });
     }
   });
 
@@ -1682,6 +2141,7 @@ async function createApp() {
         envPasscode.length > 0 || Boolean(store.teacherPasscodeHash);
       res.json({
         configured,
+        managedByEnv: envPasscode.length > 0,
         storageMode: pgPool ? 'postgres' : 'file',
       });
     } catch {
@@ -1701,7 +2161,9 @@ async function createApp() {
       }
 
       const passcode =
-        typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+        typeof req.body?.passcode === 'string'
+          ? req.body.passcode.trim().normalize('NFC')
+          : '';
       if (passcode.length < 4 || passcode.length > 50) {
         res.status(400).json({
           error: 'Нууц код 4-өөс 50 тэмдэгттэй байх ёстой.',
@@ -1742,7 +2204,9 @@ async function createApp() {
       }
 
       const passcode =
-        typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+        typeof req.body?.passcode === 'string'
+          ? req.body.passcode.trim().normalize('NFC')
+          : '';
       if (!passcode) {
         res.status(400).json({ error: 'Нууц кодоо оруулна уу.' });
         return;
@@ -1759,6 +2223,7 @@ async function createApp() {
           res.status(401).json({ error: 'Нууц код буруу байна.' });
           return;
         }
+        clearLoginRateLimit(req, 'teacher');
         res.json({ token: createTeacherToken() });
         return;
       }
@@ -1776,6 +2241,7 @@ async function createApp() {
         return;
       }
 
+      clearLoginRateLimit(req, 'teacher');
       res.json({ token: createTeacherToken() });
     } catch {
       res.status(500).json({ error: 'Нэвтрэх үед алдаа гарлаа.' });
@@ -1799,6 +2265,8 @@ async function createApp() {
           students,
           dailyAssignment: store.dailyAssignment,
           classStarGoal: store.classStarGoal || 500,
+          lessonRatings: (store.lessonRatings || []).slice(0, 100),
+          lessonRatingSummary: summarizeLessonRatings(store.lessonRatings || []),
           storageMode: pgPool ? 'postgres' : 'file',
         });
       } catch {
@@ -2446,6 +2914,7 @@ async function createApp() {
           recentMistakes: (s.recentMistakes || []).slice(0, 25),
           assignmentProgress: s.assignmentProgress || null,
           activeDays: s.activeDays || [],
+          dailyStats: sanitizeDailyStats(s.dailyStats),
           quizHighScore: s.quizHighScore || 0,
           quizBestStreak: s.quizBestStreak || 0,
           quizBestStars: s.quizBestStars || 0,
@@ -2467,6 +2936,7 @@ async function createApp() {
           exportedAt: new Date().toISOString(),
           dailyAssignment: store.dailyAssignment,
           classStarGoal: store.classStarGoal || 500,
+          lessonRatings: (store.lessonRatings || []).slice(0, 200),
           students,
         });
       } catch {
@@ -2623,6 +3093,7 @@ async function createApp() {
               recentMistakes: sanitizeRecentMistakes(obj.recentMistakes),
               assignmentProgress: sanitizeAssignmentProgress(obj.assignmentProgress),
               activeDays: sanitizeActiveDays(obj.activeDays),
+              dailyStats: sanitizeDailyStats(obj.dailyStats),
               quizHighScore: clampNonNegInt(obj.quizHighScore, 500),
               quizBestStreak: clampNonNegInt(obj.quizBestStreak, 500),
               quizBestStars: clampNonNegInt(obj.quizBestStars, 3),
@@ -2656,6 +3127,22 @@ async function createApp() {
                   : now,
             };
             restoredCount += 1;
+          }
+
+          if (Array.isArray(req.body?.lessonRatings)) {
+            const incomingRatings = sanitizeLessonRatings(req.body.lessonRatings);
+            const byId = new Map<string, LessonRatingRecord>();
+            for (const r of [...(store.lessonRatings || []), ...incomingRatings]) {
+              if (!byId.has(r.id)) {
+                byId.set(r.id, r);
+              }
+            }
+            store.lessonRatings = Array.from(byId.values())
+              .sort(
+                (a, b) =>
+                  new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              )
+              .slice(0, 200);
           }
 
           if (

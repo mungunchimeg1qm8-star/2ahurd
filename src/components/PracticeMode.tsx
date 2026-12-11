@@ -56,6 +56,8 @@ interface PracticeModeProps {
   initialTable?: number | null;
   initialMode?: 'assigned' | 'mistakes' | null;
   initialStyle?: QuestionStyle;
+  freeStarCounter?: number;
+  onChangeFreeStarCounter?: (next: number) => void;
   muted?: boolean;
 }
 
@@ -180,6 +182,8 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   initialTable,
   initialMode,
   initialStyle,
+  freeStarCounter: controlledFreeStarCounter,
+  onChangeFreeStarCounter,
   muted = false,
 }) => {
   const activeMistakeEntries = Object.entries(mistakeCounts)
@@ -203,7 +207,16 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
   const [questionStyle, setQuestionStyle] = useState<QuestionStyle>(startingStyle);
   const [activeMission, setActiveMission] = useState<StarMission | null>(null);
   const [missionProgress, setMissionProgress] = useState<number>(0);
-  const [freeStarCounter, setFreeStarCounter] = useState<number>(0);
+  const [localFreeStarCounter, setLocalFreeStarCounter] = useState<number>(0);
+  const freeStarCounter =
+    typeof controlledFreeStarCounter === 'number'
+      ? controlledFreeStarCounter
+      : localFreeStarCounter;
+  const setFreeStarCounter = (next: number) => {
+    const normalized = Math.max(0, Math.floor(next) % 5);
+    setLocalFreeStarCounter(normalized);
+    onChangeFreeStarCounter?.(normalized);
+  };
 
   const pickMistakePair = (
     mistakesObj: Record<string, number>,

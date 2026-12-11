@@ -126,7 +126,13 @@ export const TableExamModal: React.FC<TableExamModalProps> = ({
           if (isLast) {
             const passed = nextCorrectCount >= 9;
             const stars =
-              nextCorrectCount === 10 ? 3 : passed ? 2 : 0;
+              nextCorrectCount === 10
+                ? 3
+                : passed
+                ? 2
+                : nextCorrectCount >= 7
+                ? 1
+                : 0;
             if (passed) sound.playCelebrate();
             setAwardedStars(stars);
             setPhase('finished');

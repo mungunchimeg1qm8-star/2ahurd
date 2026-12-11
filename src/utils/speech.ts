@@ -68,6 +68,24 @@ export function buildMongolianChantPhrase(a: number, b: number): string {
   return `${capitalized} ${second} ${prod}`;
 }
 
+export function buildMongolianQuestionPhrase(
+  a: number,
+  b: number,
+  kind: 'multiply' | 'division' | 'missing'
+): string {
+  const first = ONES_BASE[a] || String(a);
+  const second = GENITIVE_SECOND[b] || String(b);
+  const prod = numberToMongolianWord(a * b);
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  if (kind === 'division') {
+    return `${cap(prod)} хуваах нь ${first} хэд вэ?`;
+  }
+  if (kind === 'missing') {
+    return `${cap(first)} үржих нь хэд тэнцүү ${prod} вэ?`;
+  }
+  return `${cap(first)} ${second} хэд вэ?`;
+}
+
 export function stopSpeaking(): void {
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
