@@ -42,6 +42,7 @@ import {
   saveStudentSnapshot,
   resetProgressStorage,
   calculateDailyStreak,
+  computeEffectiveClassStarGoal,
   getTodayDateStr,
   DEFAULT_PROGRESS,
 } from './utils/storage';
@@ -1174,6 +1175,11 @@ export default function App() {
     classOverview?.classTotalStars || 0,
     wishTreeStudents.reduce((sum, s) => sum + s.totalStarsEarned, 0)
   );
+  const { targetGoal: effectiveStarGoal, achievedMilestone } =
+    computeEffectiveClassStarGoal(
+      effectiveClassStars,
+      classOverview?.classStarGoal || 500
+    );
   const hasLeftHomeCard = Boolean(
     (classOverview?.dailyAssignment &&
       classOverview.dailyAssignment.tables.length > 0) ||
@@ -1825,12 +1831,11 @@ export default function App() {
                 )}
                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-sky-200 tabular-nums">
                   <span>
-                    Ангийн зорилго: {effectiveClassStars}/
-                    {classOverview?.classStarGoal || 500} ⭐
+                    Ангийн зорилго: {effectiveClassStars}/{effectiveStarGoal} ⭐
                   </span>
-                  {effectiveClassStars >= (classOverview?.classStarGoal || 500) && (
+                  {achievedMilestone !== null && (
                     <span className="text-emerald-300 font-bold">
-                      · ✓ Зорилго биеллээ!
+                      · ✓ {achievedMilestone} ⭐ биелсэн!
                     </span>
                   )}
                   {wishTreeStudents.length > 1 && (
@@ -2030,7 +2035,7 @@ export default function App() {
             const practicingW = (cp.practicingCount / total) * 100;
             const notStartedW = Math.max(0, 100 - masteryW - practicingW);
             const avgPct = Math.round((cp.avgCompletedTables / 10) * 100);
-            const starGoal = classOverview.classStarGoal || 500;
+            const starGoal = effectiveStarGoal;
             const goalPct = Math.min(
               100,
               Math.round((effectiveClassStars / starGoal) * 100)
@@ -2158,7 +2163,7 @@ export default function App() {
         onClose={() => setIsWishTreeOpen(false)}
         students={wishTreeStudents}
         classTotalStars={effectiveClassStars}
-        classStarGoal={classOverview?.classStarGoal || 500}
+        classStarGoal={effectiveStarGoal}
         currentStudentId={progress.studentId || (progress.totalStarsEarned > 0 ? 'local-student' : null)}
         currentStudentName={progress.studentName}
         currentStudentStars={progress.totalStarsEarned}

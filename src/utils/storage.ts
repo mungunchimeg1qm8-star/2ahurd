@@ -465,19 +465,47 @@ export function resetProgressStorage(): StudentProgress {
   return DEFAULT_PROGRESS;
 }
 
+export function computeFairDayMaxStars(entry: {
+  correct?: number;
+  games?: number;
+  assignmentCorrect?: number;
+}): number {
+  const correct = Math.max(0, Math.floor(entry.correct || 0));
+  const games = Math.max(0, Math.floor(entry.games || 0));
+  const assignCorrect = Math.max(0, Math.floor(entry.assignmentCorrect || 0));
+  if (correct === 0 && games === 0 && assignCorrect === 0) {
+    return 0;
+  }
+  const baseFromCorrect = Math.ceil(correct / 5);
+  const assignBonus = assignCorrect >= 5 ? 2 : 0;
+  const missionOrExamAllowance =
+    correct >= 200
+      ? Math.min(40, Math.floor(correct / 12))
+      : correct >= 20
+        ? 3
+        : correct >= 5
+          ? 2
+          : 0;
+  return baseFromCorrect + games * 3 + assignBonus + missionOrExamAllowance;
+}
+
 export function computeFairMaxEarnedStars(student: {
   totalCorrectAnswers?: number;
+  dailyStats?: Record<string, { correct?: number }>;
   verifiedTables?: number[];
-  completedTables?: number[];
   gamesPlayed?: number;
   missionCompletions?: Record<string, number>;
 }): number {
-  const correct = Math.max(0, Math.floor(student.totalCorrectAnswers || 0));
+  const totalCorrect = Math.max(0, Math.floor(student.totalCorrectAnswers || 0));
+  let sumDailyCorrect = 0;
+  for (const entry of Object.values(student.dailyStats || {})) {
+    if (entry && typeof entry.correct === 'number' && Number.isFinite(entry.correct)) {
+      sumDailyCorrect += Math.max(0, Math.floor(entry.correct));
+    }
+  }
+  const correct = Math.max(totalCorrect, sumDailyCorrect);
   const verified = Array.isArray(student.verifiedTables)
     ? student.verifiedTables.length
-    : 0;
-  const completed = Array.isArray(student.completedTables)
-    ? student.completedTables.length
     : 0;
   const games = Math.max(0, Math.floor(student.gamesPlayed || 0));
   let missions = 0;
@@ -486,11 +514,33 @@ export function computeFairMaxEarnedStars(student: {
       missions += Math.floor(v);
     }
   }
+  const maxPossibleMissionsFromCorrect = Math.floor(correct / 5);
+  const effectiveMissions = Math.min(missions, maxPossibleMissionsFromCorrect);
   return (
-    Math.ceil(correct / 4) +
-    verified * 2 +
-    completed * 2 +
+    Math.ceil(correct / 5) +
+    verified +
     games * 3 +
-    missions * 2
+    effectiveMissions * 2 +
+    (correct >= 5 ? 3 : 0)
   );
+}
+
+export function computeEffectiveClassStarGoal(
+  currentStars: number,
+  configuredGoal = 500
+): { targetGoal: number; achievedMilestone: number | null } {
+  const baseGoal = Math.max(50, Math.floor(configuredGoal || 500));
+  const stars = Math.max(0, Math.floor(currentStars || 0));
+  if (stars < baseGoal) {
+    return { targetGoal: baseGoal, achievedMilestone: null };
+  }
+  const step = 500;
+  const nextMilestone = Math.max(
+    baseGoal + step,
+    Math.ceil((stars + 1) / step) * step
+  );
+  return {
+    targetGoal: nextMilestone,
+    achievedMilestone: nextMilestone - step >= baseGoal ? nextMilestone - step : baseGoal,
+  };
 }

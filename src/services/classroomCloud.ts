@@ -31,6 +31,7 @@ import {
   type LessonRatingSummary,
   type MistakeLogItem,
   type StarGiftItem,
+  computeFairDayMaxStars,
   computeFairMaxEarnedStars,
   getTodayDateStr,
 } from '../utils/storage';
@@ -2490,39 +2491,43 @@ async function handleCloudApi(
           const fairMax = computeFairMaxEarnedStars(stu);
           const nextDaily = sanitizeDailyStats(stu.dailyStats);
           let dailyChanged = false;
+          let trimmedFromDays = 0;
 
           for (const [dKey, entry] of Object.entries(nextDaily)) {
-            const dayMax =
-              entry.correct === 0 &&
-              entry.games === 0 &&
-              entry.assignmentCorrect === 0
-                ? 0
-                : Math.ceil(entry.correct / 3) + entry.games * 4 + 3;
+            const dayMax = computeFairDayMaxStars(entry);
             if (entry.stars > dayMax) {
+              trimmedFromDays += entry.stars - dayMax;
               nextDaily[dKey] = { ...entry, stars: dayMax };
               dailyChanged = true;
             }
           }
 
-          const nextEarned = Math.min(curEarned, fairMax);
+          let nextEarned = Math.min(
+            Math.max(0, curEarned - trimmedFromDays),
+            fairMax
+          );
           const dayStarSum = Object.values(nextDaily).reduce(
             (sum, d) => sum + (d.stars || 0),
             0
           );
-          if (dayStarSum > nextEarned) {
-            let excess = dayStarSum - nextEarned;
-            for (const dKey of Object.keys(nextDaily).sort().reverse()) {
-              if (excess <= 0) break;
-              const entry = nextDaily[dKey];
-              if (entry.stars > 0) {
-                const trim = Math.min(entry.stars, excess);
-                nextDaily[dKey] = {
-                  ...entry,
-                  stars: Math.max(0, entry.stars - trim),
-                };
-                excess -= trim;
-                dailyChanged = true;
+          if (dayStarSum > nextEarned && Object.keys(nextDaily).length > 0) {
+            if (trimmedFromDays === 0) {
+              let excess = dayStarSum - nextEarned;
+              for (const dKey of Object.keys(nextDaily).sort().reverse()) {
+                if (excess <= 0) break;
+                const entry = nextDaily[dKey];
+                if (entry.stars > 0) {
+                  const trim = Math.min(entry.stars, excess);
+                  nextDaily[dKey] = {
+                    ...entry,
+                    stars: Math.max(0, entry.stars - trim),
+                  };
+                  excess -= trim;
+                  dailyChanged = true;
+                }
               }
+            } else {
+              nextEarned = Math.min(fairMax, Math.max(nextEarned, dayStarSum));
             }
           }
 

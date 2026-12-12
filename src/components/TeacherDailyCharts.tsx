@@ -38,6 +38,9 @@ interface TeacherDailyChartsProps {
     studentId: string,
     opts: { earnedStars?: number; dateStr?: string; dayStars?: number }
   ) => Promise<{ ok: boolean; error?: string }>;
+  inflatedCount?: number;
+  rebalancingStars?: boolean;
+  onRebalanceInflatedStars?: () => void;
 }
 
 type DailyMetric = 'correct' | 'assignmentCorrect' | 'stars' | 'activeCount';
@@ -167,6 +170,9 @@ export const TeacherDailyCharts: React.FC<TeacherDailyChartsProps> = ({
   dailyAssignment,
   classStarGoal,
   onSetStudentStars,
+  inflatedCount = 0,
+  rebalancingStars = false,
+  onRebalanceInflatedStars,
 }) => {
   const todayStr = useMemo(() => getTodayDateStr(), []);
   const minDateStr = useMemo(() => shiftDateStr(todayStr, -29), [todayStr]);
@@ -781,15 +787,29 @@ export const TeacherDailyCharts: React.FC<TeacherDailyChartsProps> = ({
             <div className="font-display text-sm font-extrabold text-slate-900">
               {formatSelectedDateTitle(selectedDate, todayStr)}
             </div>
-            {selectedDate !== todayStr && (
-              <button
-                type="button"
-                onClick={() => setSelectedDate(todayStr)}
-                className="text-xs font-bold text-indigo-700 hover:text-indigo-900 underline underline-offset-2 cursor-pointer"
-              >
-                Өнөөдөр рүү буцах
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {inflatedCount > 0 && onRebalanceInflatedStars && (
+                <button
+                  type="button"
+                  disabled={rebalancingStars}
+                  onClick={onRebalanceInflatedStars}
+                  className="px-3 py-1.5 rounded-xl bg-amber-400 border-b-2 border-amber-600 hover:bg-amber-300 text-slate-950 font-display font-extrabold text-[11px] sm:text-xs cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  {rebalancingStars
+                    ? 'Засаж байна...'
+                    : `Даалгаварт нь тааруулж одыг засах (${inflatedCount})`}
+                </button>
+              )}
+              {selectedDate !== todayStr && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayStr)}
+                  className="text-xs font-bold text-indigo-700 hover:text-indigo-900 underline underline-offset-2 cursor-pointer"
+                >
+                  Өнөөдөр рүү буцах
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">

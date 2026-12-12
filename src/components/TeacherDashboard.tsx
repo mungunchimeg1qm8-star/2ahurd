@@ -38,6 +38,7 @@ import {
   LessonRatingSummary,
   DailyStatEntry,
   calculateDailyStreak,
+  computeFairDayMaxStars,
   computeFairMaxEarnedStars,
 } from '../utils/storage';
 import { sound } from '../utils/sound';
@@ -549,6 +550,36 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       unsubscribeLive();
     };
   }, [isOpen, teacherToken, checkStatus, fetchStudents]);
+
+  const inflatedStudents = useMemo(() => {
+    return students
+      .map((s) => {
+        const curEarned = Math.max(
+          0,
+          Math.floor(s.earnedStars ?? s.totalStarsEarned ?? 0)
+        );
+        const fairMax = computeFairMaxEarnedStars(s);
+        let trimmedFromDays = 0;
+        for (const d of Object.values(s.dailyStats || {})) {
+          if (!d) continue;
+          const dayMax = computeFairDayMaxStars(d);
+          if (d.stars > dayMax) {
+            trimmedFromDays += d.stars - dayMax;
+          }
+        }
+        const targetEarned = Math.min(
+          Math.max(0, curEarned - trimmedFromDays),
+          fairMax
+        );
+        return {
+          student: s,
+          curEarned,
+          fairMax: targetEarned,
+          needsFix: curEarned > fairMax || trimmedFromDays > 0,
+        };
+      })
+      .filter((item) => item.needsFix);
+  }, [students]);
 
   if (!isOpen) return null;
 
@@ -1127,28 +1158,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       return { ok: false, error: 'Сервертэй холбогдож чадсангүй.' };
     }
   };
-
-  const inflatedStudents = useMemo(() => {
-    return students
-      .map((s) => {
-        const curEarned = Math.max(0, Math.floor(s.earnedStars ?? s.totalStarsEarned));
-        const fairMax = computeFairMaxEarnedStars(s);
-        const hasZeroWorkDayStars = Object.values(s.dailyStats || {}).some(
-          (d) =>
-            d.correct === 0 &&
-            d.games === 0 &&
-            d.assignmentCorrect === 0 &&
-            d.stars > 0
-        );
-        return {
-          student: s,
-          curEarned,
-          fairMax: Math.min(curEarned, fairMax),
-          needsFix: curEarned > fairMax || hasZeroWorkDayStars,
-        };
-      })
-      .filter((item) => item.needsFix);
-  }, [students]);
 
   const handleRebalanceInflatedStars = async () => {
     if (!teacherToken || rebalancingStars) return;
@@ -2847,6 +2856,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       dailyAssignment={currentAssignment}
                       classStarGoal={classStarGoalInput}
                       onSetStudentStars={updateStudentStars}
+                      inflatedCount={inflatedStudents.length}
+                      rebalancingStars={rebalancingStars}
+                      onRebalanceInflatedStars={() =>
+                        void handleRebalanceInflatedStars()
+                      }
                     />
 
                     {/* ALL ASSIGNMENTS OVERVIEW (Daily Homework + 4 Star Missions + Quiz) */}
