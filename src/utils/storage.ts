@@ -336,61 +336,69 @@ function readAllSnapshots(): Record<string, StudentProgressSnapshot> {
   }
 }
 
-export function saveStudentSnapshot(progress: StudentProgress): void {
+export function saveStudentSnapshot(
+  progress: StudentProgress,
+  overwrite = false
+): void {
   if (typeof window === 'undefined') return;
-  const keys = [
-    progress.studentId ? `id:${progress.studentId}` : '',
-    progress.studentCode ? `code:${progress.studentCode}` : '',
-  ].filter(Boolean);
-  if (keys.length === 0) return;
+  const primaryKey = progress.studentId
+    ? `id:${progress.studentId}`
+    : progress.studentCode
+      ? `code:${progress.studentCode}`
+      : '';
+  if (!primaryKey) return;
 
   try {
     const all = readAllSnapshots();
-    for (const key of keys) {
-      const prev = all[key];
-      const mergedTableCounts: Record<number, number> = {};
-      const mergedRaw = mergeNumericMap(
-        prev?.tableCorrectCounts as Record<string, number> | undefined,
-        progress.tableCorrectCounts as Record<string, number> | undefined
-      );
-      for (const [t, c] of Object.entries(mergedRaw)) {
-        const num = Number(t);
-        if (num >= 1 && num <= 10) mergedTableCounts[num] = c;
-      }
-      all[key] = {
-        completedTables: Array.from(
-          new Set([...(prev?.completedTables || []), ...progress.completedTables])
-        ).sort((a, b) => a - b),
-        verifiedTables: Array.from(
-          new Set([...(prev?.verifiedTables || []), ...progress.verifiedTables])
-        ).sort((a, b) => a - b),
-        tableCorrectCounts: mergedTableCounts,
-        missionCompletions: mergeNumericMap(
-          prev?.missionCompletions,
-          progress.missionCompletions
-        ),
-        activeDays: Array.from(
-          new Set([...(prev?.activeDays || []), ...progress.activeDays])
-        )
-          .sort()
-          .slice(-60),
-        quizHighScore: Math.max(prev?.quizHighScore || 0, progress.quizHighScore || 0),
-        quizBestStreak: Math.max(prev?.quizBestStreak || 0, progress.quizBestStreak || 0),
-        quizBestStars: Math.max(prev?.quizBestStars || 0, progress.quizBestStars || 0),
-        totalCorrectAnswers: Math.max(
-          prev?.totalCorrectAnswers || 0,
-          progress.totalCorrectAnswers || 0
-        ),
-        earnedStars: Math.max(prev?.earnedStars || 0, progress.earnedStars || 0),
-        teacherStars: Math.max(prev?.teacherStars || 0, progress.teacherStars || 0),
-        parentStars: Math.max(prev?.parentStars || 0, progress.parentStars || 0),
-        freeStarCounter:
-          typeof progress.freeStarCounter === 'number'
-            ? Math.max(0, Math.floor(progress.freeStarCounter) % 5)
-            : prev?.freeStarCounter || 0,
-        gamesPlayed: Math.max(prev?.gamesPlayed || 0, progress.gamesPlayed || 0),
-      };
+    const prev = overwrite ? undefined : all[primaryKey];
+    const mergedTableCounts: Record<number, number> = {};
+    const mergedRaw = mergeNumericMap(
+      prev?.tableCorrectCounts as Record<string, number> | undefined,
+      progress.tableCorrectCounts as Record<string, number> | undefined
+    );
+    for (const [t, c] of Object.entries(mergedRaw)) {
+      const num = Number(t);
+      if (num >= 1 && num <= 10) mergedTableCounts[num] = c;
     }
+    all[primaryKey] = {
+      completedTables: Array.from(
+        new Set([...(prev?.completedTables || []), ...progress.completedTables])
+      ).sort((a, b) => a - b),
+      verifiedTables: Array.from(
+        new Set([...(prev?.verifiedTables || []), ...progress.verifiedTables])
+      ).sort((a, b) => a - b),
+      tableCorrectCounts: mergedTableCounts,
+      missionCompletions: mergeNumericMap(
+        prev?.missionCompletions,
+        progress.missionCompletions
+      ),
+      activeDays: Array.from(
+        new Set([...(prev?.activeDays || []), ...progress.activeDays])
+      )
+        .sort()
+        .slice(-60),
+      quizHighScore: Math.max(prev?.quizHighScore || 0, progress.quizHighScore || 0),
+      quizBestStreak: Math.max(prev?.quizBestStreak || 0, progress.quizBestStreak || 0),
+      quizBestStars: Math.max(prev?.quizBestStars || 0, progress.quizBestStars || 0),
+      totalCorrectAnswers: Math.max(
+        prev?.totalCorrectAnswers || 0,
+        progress.totalCorrectAnswers || 0
+      ),
+      earnedStars: overwrite
+        ? Math.max(0, Math.floor(progress.earnedStars || 0))
+        : Math.max(prev?.earnedStars || 0, progress.earnedStars || 0),
+      teacherStars: overwrite
+        ? Math.max(0, Math.floor(progress.teacherStars || 0))
+        : Math.max(prev?.teacherStars || 0, progress.teacherStars || 0),
+      parentStars: overwrite
+        ? Math.max(0, Math.floor(progress.parentStars || 0))
+        : Math.max(prev?.parentStars || 0, progress.parentStars || 0),
+      freeStarCounter:
+        typeof progress.freeStarCounter === 'number'
+          ? Math.max(0, Math.floor(progress.freeStarCounter) % 5)
+          : prev?.freeStarCounter || 0,
+      gamesPlayed: Math.max(prev?.gamesPlayed || 0, progress.gamesPlayed || 0),
+    };
     window.localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(all));
   } catch {
     // Ignore storage quota errors
@@ -402,49 +410,11 @@ export function loadStudentSnapshot(
   studentCode?: string | null
 ): StudentProgressSnapshot | null {
   const all = readAllSnapshots();
-  const byId = studentId ? all[`id:${studentId}`] : undefined;
-  const byCode = studentCode ? all[`code:${studentCode}`] : undefined;
-  if (!byId && !byCode) return null;
-  if (!byId) return byCode || null;
-  if (!byCode) return byId;
-
-  const mergedTableCounts: Record<number, number> = {};
-  const mergedRaw = mergeNumericMap(
-    byId.tableCorrectCounts as Record<string, number>,
-    byCode.tableCorrectCounts as Record<string, number>
-  );
-  for (const [t, c] of Object.entries(mergedRaw)) {
-    const num = Number(t);
-    if (num >= 1 && num <= 10) mergedTableCounts[num] = c;
+  if (studentId) {
+    return all[`id:${studentId}`] || null;
   }
-  return {
-    completedTables: Array.from(
-      new Set([...byId.completedTables, ...byCode.completedTables])
-    ).sort((a, b) => a - b),
-    verifiedTables: Array.from(
-      new Set([...byId.verifiedTables, ...byCode.verifiedTables])
-    ).sort((a, b) => a - b),
-    tableCorrectCounts: mergedTableCounts,
-    missionCompletions: mergeNumericMap(
-      byId.missionCompletions,
-      byCode.missionCompletions
-    ),
-    activeDays: Array.from(new Set([...byId.activeDays, ...byCode.activeDays]))
-      .sort()
-      .slice(-60),
-    quizHighScore: Math.max(byId.quizHighScore || 0, byCode.quizHighScore || 0),
-    quizBestStreak: Math.max(byId.quizBestStreak || 0, byCode.quizBestStreak || 0),
-    quizBestStars: Math.max(byId.quizBestStars || 0, byCode.quizBestStars || 0),
-    totalCorrectAnswers: Math.max(
-      byId.totalCorrectAnswers || 0,
-      byCode.totalCorrectAnswers || 0
-    ),
-    earnedStars: Math.max(byId.earnedStars || 0, byCode.earnedStars || 0),
-    teacherStars: Math.max(byId.teacherStars || 0, byCode.teacherStars || 0),
-    parentStars: Math.max(byId.parentStars || 0, byCode.parentStars || 0),
-    freeStarCounter: Math.max(byId.freeStarCounter || 0, byCode.freeStarCounter || 0) % 5,
-    gamesPlayed: Math.max(byId.gamesPlayed || 0, byCode.gamesPlayed || 0),
-  };
+  const byCode = studentCode ? all[`code:${studentCode}`] : undefined;
+  return byCode || null;
 }
 
 export function loadLocalLessonRatings(): LessonRatingItem[] {

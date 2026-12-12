@@ -1358,13 +1358,6 @@ async function handleCloudApi(
           }
         }
 
-        const rawEarned =
-          body.earnedStars !== undefined
-            ? body.earnedStars
-            : body.totalStarsEarned;
-        const targetEarned = Math.max(prevEarned, clampInt(rawEarned, 50000));
-        const nextEarned = Math.min(prevEarned + 100, targetEarned);
-
         const targetCorrect = Math.max(
           prevCorrect,
           clampInt(body.totalCorrectAnswers, 50000)
@@ -1381,7 +1374,6 @@ async function handleCloudApi(
         const wrongChange = activeMistakeTotal - prevMistakeTotal;
         const deltaCorrect = Math.max(0, nextCorrect - prevCorrect);
         const deltaWrong = Math.max(0, wrongChange);
-        const deltaStars = Math.max(0, nextEarned - prevEarned);
         const deltaGames = Math.max(0, nextGames - prevGames);
         let deltaAssignCorrect = 0;
         if (nextAssign) {
@@ -1390,6 +1382,41 @@ async function handleCloudApi(
               ? Math.max(0, nextAssign.correctCount - prevAssignCorrect)
               : Math.max(0, nextAssign.correctCount);
         }
+
+        const prevVerifiedSet = new Set(cur.verifiedTables || []);
+        const deltaVerified = incomingVerified.filter(
+          (t) => !prevVerifiedSet.has(t)
+        ).length;
+        const prevCompletedSet = new Set(cur.completedTables || []);
+        const deltaCompleted = incomingCompleted.filter(
+          (t) => !prevCompletedSet.has(t)
+        ).length;
+        let deltaMissions = 0;
+        for (const [mId, count] of Object.entries(mergedMissions)) {
+          deltaMissions += Math.max(0, count - ((cur.missionCompletions || {})[mId] || 0));
+        }
+        const clearedAllMistakesNow =
+          prevMistakeTotal > 0 && activeMistakeTotal === 0;
+        const isMiniGameOrWarmupNote =
+          /шаар|бөмбөлөг|тоглоом|хос|өглөөний 10|засаж дууслаа/i.test(activityText);
+        const maxStarsFromWork =
+          Math.ceil(deltaCorrect / 2) +
+          deltaGames * 5 +
+          deltaVerified * 5 +
+          deltaCompleted * 3 +
+          deltaMissions * 3 +
+          (deltaAssignCorrect > 0 ? 2 : 0) +
+          (clearedAllMistakesNow ? 1 : 0) +
+          (isMiniGameOrWarmupNote ? 3 : 0);
+        const maxDeltaStars = Math.min(40, maxStarsFromWork);
+
+        const rawEarned =
+          body.earnedStars !== undefined
+            ? body.earnedStars
+            : body.totalStarsEarned;
+        const targetEarned = Math.max(prevEarned, clampInt(rawEarned, 50000));
+        const nextEarned = Math.min(prevEarned + maxDeltaStars, targetEarned);
+        const deltaStars = Math.max(0, nextEarned - prevEarned);
 
         const daySet = new Set<string>([
           ...(cur.activeDays || []),
@@ -2078,6 +2105,78 @@ async function handleCloudApi(
           `students_public/${studentId}`
         );
         return jsonResponse({ error: 'Од өгөхөд алдаа гарлаа.' }, 500);
+      }
+    }
+
+    const setStarsMatch = pathname.match(
+      /^\/api\/teacher\/students\/([^/]+)\/set-stars$/
+    );
+    if (setStarsMatch && m === 'POST') {
+      const studentId = decodeURIComponent(setStarsMatch[1]);
+      const body = parseBody(init);
+      const desiredEarned = clampInt(body.earnedStars, 50000, 0);
+      const stuRef = doc(db, 'students_public', studentId);
+      const todayKey = getTodayDateStr();
+      try {
+        const updatedPub = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(stuRef);
+          if (!snap.exists()) return null;
+          const cur = snap.data() as StudentPublicDoc;
+          const prevEarned = cur.earnedStars || 0;
+          const removedExcess = Math.max(0, prevEarned - desiredEarned);
+          const nextTotal =
+            desiredEarned + (cur.teacherStars || 0) + (cur.parentStars || 0);
+          const nextDaily = sanitizeDailyStats(cur.dailyStats);
+          if (removedExcess > 0) {
+            let remainingToTrim = removedExcess;
+            const descDays = Object.keys(nextDaily).sort().reverse();
+            for (const dKey of descDays) {
+              if (remainingToTrim <= 0) break;
+              const entry = nextDaily[dKey];
+              if (entry.stars > 0) {
+                const trim = Math.min(entry.stars, remainingToTrim);
+                nextDaily[dKey] = {
+                  ...entry,
+                  stars: Math.max(0, entry.stars - trim),
+                };
+                remainingToTrim -= trim;
+              }
+            }
+          }
+          if (nextDaily[todayKey] && nextDaily[todayKey].stars > desiredEarned) {
+            nextDaily[todayKey] = {
+              ...nextDaily[todayKey],
+              stars: desiredEarned,
+            };
+          }
+          tx.update(stuRef, {
+            earnedStars: desiredEarned,
+            totalStarsEarned: nextTotal,
+            dailyStats: nextDaily,
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            ...cur,
+            earnedStars: desiredEarned,
+            totalStarsEarned: nextTotal,
+            dailyStats: nextDaily,
+          };
+        });
+        if (!updatedPub) return jsonResponse({ error: 'Олдсонгүй.' }, 404);
+        const privSnap = await getDoc(doc(db, 'students_private', studentId));
+        return jsonResponse({
+          student: toTeacherStudent(
+            updatedPub,
+            privSnap.exists() ? (privSnap.data() as StudentPrivateDoc) : undefined
+          ),
+        });
+      } catch (err) {
+        maybeReportFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `students_public/${studentId}`
+        );
+        return jsonResponse({ error: 'Од шинэчлэхэд алдаа гарлаа.' }, 500);
       }
     }
 

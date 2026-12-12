@@ -40,7 +40,6 @@ import {
   loadProgress,
   saveProgress,
   saveStudentSnapshot,
-  loadStudentSnapshot,
   resetProgressStorage,
   calculateDailyStreak,
   getTodayDateStr,
@@ -90,7 +89,13 @@ export default function App() {
   const [warmupDoneToday, setWarmupDoneToday] = useState<boolean>(() =>
     isWarmupDoneToday()
   );
-  const [progress, setProgress] = useState<StudentProgress>(() => loadProgress());
+  const [progress, setProgress] = useState<StudentProgress>(() => {
+    const loaded = loadProgress();
+    if (!loaded.studentId || !loaded.studentToken) {
+      return { ...DEFAULT_PROGRESS, muted: loaded.muted };
+    }
+    return loaded;
+  });
   const [classOverview, setClassOverview] = useState<ClassOverview | null>(null);
   const [isBadgesOpen, setIsBadgesOpen] = useState<boolean>(false);
   const [isWishTreeOpen, setIsWishTreeOpen] = useState<boolean>(false);
@@ -210,12 +215,19 @@ export default function App() {
           };
           if (typeof serverData.totalStarsEarned === 'number') {
             setProgress((curr) => {
+              if (!curr.studentId || curr.studentId !== nextProgress.studentId) {
+                return curr;
+              }
               const nextTeacher = serverData.teacherStars ?? curr.teacherStars;
               const nextParent = serverData.parentStars ?? curr.parentStars;
-              const nextEarned = Math.max(
-                curr.earnedStars,
-                serverData.earnedStars ?? curr.earnedStars
+              const inFlightEarned = Math.max(
+                0,
+                curr.earnedStars - nextProgress.earnedStars
               );
+              const nextEarned =
+                typeof serverData.earnedStars === 'number'
+                  ? serverData.earnedStars + inFlightEarned
+                  : curr.earnedStars;
               const nextTotal = nextEarned + nextTeacher + nextParent;
               const nextGifts = Array.isArray(serverData.starGifts)
                 ? serverData.starGifts
@@ -274,6 +286,20 @@ export default function App() {
                 starGifts: nextGifts,
               };
             });
+            if (typeof serverData.earnedStars === 'number') {
+              const latest = latestProgressRef.current;
+              if (latest.studentId === nextProgress.studentId && serverData.earnedStars < latest.earnedStars) {
+                saveStudentSnapshot(
+                  {
+                    ...latest,
+                    earnedStars: serverData.earnedStars,
+                    teacherStars: serverData.teacherStars ?? latest.teacherStars,
+                    parentStars: serverData.parentStars ?? latest.parentStars,
+                  },
+                  true
+                );
+              }
+            }
           }
           setSessionExpired(false);
           setHasPendingSync(false);
@@ -365,182 +391,66 @@ export default function App() {
             0,
             (serverProg?.totalStarsEarned || 0) - serverTeacherStars - serverParentStars
           );
-    const savedSnap = loadStudentSnapshot(data.studentId, data.studentCode);
-
-    const prev = latestProgressRef.current;
-    const isGuestTransfer = !prev.studentId;
-    const prevNormName = (prev.studentName || '').trim().toLowerCase();
-    const nextNormName = (data.name || '').trim().toLowerCase();
-    const isSameStudent = Boolean(
-      (prev.studentId && prev.studentId === data.studentId) ||
-        (prevNormName.length >= 2 && prevNormName === nextNormName)
-    );
-    const guestEarned = isGuestTransfer ? prev.earnedStars || 0 : 0;
-    const guestCorrect = isGuestTransfer ? prev.totalCorrectAnswers || 0 : 0;
-    const guestGames = isGuestTransfer ? prev.gamesPlayed || 0 : 0;
-
-    const mergedEarned =
-      Math.max(
-        serverEarnedStars,
-        savedSnap?.earnedStars || 0,
-        isSameStudent ? prev.earnedStars || 0 : 0
-      ) + guestEarned;
-    const teacherStars = Math.max(
-      serverTeacherStars,
-      savedSnap?.teacherStars || 0
-    );
-    const parentStars = Math.max(serverParentStars, savedSnap?.parentStars || 0);
-
-      const mergedTableCounts: Record<number, number> = {
-        ...(savedSnap?.tableCorrectCounts || {}),
-      };
-      for (const [k, v] of Object.entries(serverProg?.tableCorrectCounts || {})) {
-        const num = Number(k);
-        if (num >= 1 && num <= 10) {
-          mergedTableCounts[num] = Math.max(mergedTableCounts[num] || 0, Number(v) || 0);
-        }
+    const prevMuted = latestProgressRef.current.muted;
+    const serverTableCounts: Record<number, number> = {};
+    for (const [k, v] of Object.entries(serverProg?.tableCorrectCounts || {})) {
+      const num = Number(k);
+      if (num >= 1 && num <= 10) {
+        serverTableCounts[num] = Math.max(0, Number(v) || 0);
       }
-      if (isSameStudent) {
-        for (const [k, v] of Object.entries(prev.tableCorrectCounts || {})) {
-          const num = Number(k);
-          if (num >= 1 && num <= 10) {
-            mergedTableCounts[num] = Math.max(mergedTableCounts[num] || 0, Number(v) || 0);
-          }
-        }
-      } else if (isGuestTransfer) {
-        for (const [k, v] of Object.entries(prev.tableCorrectCounts || {})) {
-          const num = Number(k);
-          if (num >= 1 && num <= 10) {
-            mergedTableCounts[num] = (mergedTableCounts[num] || 0) + (Number(v) || 0);
-          }
-        }
-      }
-
-      const mergedMissions: Record<string, number> = {
-        ...(savedSnap?.missionCompletions || {}),
-      };
-      for (const [mId, c] of Object.entries(serverProg?.missionCompletions || {})) {
-        mergedMissions[mId] = Math.max(mergedMissions[mId] || 0, Number(c) || 0);
-      }
-      if (isSameStudent) {
-        for (const [mId, c] of Object.entries(prev.missionCompletions || {})) {
-          mergedMissions[mId] = Math.max(mergedMissions[mId] || 0, Number(c) || 0);
-        }
-      } else if (isGuestTransfer) {
-        for (const [mId, c] of Object.entries(prev.missionCompletions || {})) {
-          mergedMissions[mId] = (mergedMissions[mId] || 0) + (Number(c) || 0);
-        }
-      }
-
-      const mergedCompleted = Array.from(
-        new Set([
-          ...(serverProg?.completedTables || []),
-          ...(savedSnap?.completedTables || []),
-          ...(isGuestTransfer || isSameStudent ? prev.completedTables : []),
-        ])
-      ).sort((a, b) => a - b);
-
-      const mergedVerified = Array.from(
-        new Set([
-          ...(Array.isArray(serverProg?.verifiedTables)
-            ? serverProg.verifiedTables
-            : []),
-          ...(savedSnap?.verifiedTables || []),
-          ...(isGuestTransfer || isSameStudent ? prev.verifiedTables : []),
-        ])
-      ).sort((a, b) => a - b);
-
-      const mergedActiveDays = Array.from(
-        new Set([
-          ...(serverProg?.activeDays || []),
-          ...(savedSnap?.activeDays || []),
-          ...(isGuestTransfer || isSameStudent ? prev.activeDays : []),
-        ])
-      )
-        .sort()
-        .slice(-60);
-
-      const mergedCorrect =
-        Math.max(
-          serverProg?.totalCorrectAnswers || 0,
-          savedSnap?.totalCorrectAnswers || 0,
-          isSameStudent ? prev.totalCorrectAnswers || 0 : 0
-        ) + guestCorrect;
-
-      const mergedGames =
-        Math.max(
-          serverProg?.gamesPlayed || 0,
-          savedSnap?.gamesPlayed || 0,
-          isSameStudent ? prev.gamesPlayed || 0 : 0
-        ) + guestGames;
-
-      const nextState: StudentProgress = {
-        ...prev,
-        studentId: data.studentId || null,
-        studentToken: data.studentToken || null,
-        studentName: data.name || '',
-        studentCode: data.studentCode || '',
-        studentLogin: data.studentLogin || '',
-        hasStudentPassword: Boolean(data.hasStudentPassword),
-        avatarId: serverProg?.avatarId || 'owl',
-        wishNote: typeof serverProg?.wishNote === 'string' ? serverProg.wishNote : '',
-        completedTables: mergedCompleted,
-        verifiedTables: mergedVerified,
-        tableCorrectCounts: mergedTableCounts,
-        missionCompletions: mergedMissions,
-        mistakeCounts: serverProg?.mistakeCounts || {},
-        mistakeHistory: serverProg?.mistakeHistory || {},
-        taskMistakeCounts: serverProg?.taskMistakeCounts || {},
-        recentMistakes: Array.isArray(serverProg?.recentMistakes)
-          ? serverProg.recentMistakes
-          : [],
-        assignmentProgress: serverProg?.assignmentProgress || null,
-        activeDays: mergedActiveDays,
-        quizHighScore: Math.max(
-          serverProg?.quizHighScore || 0,
-          savedSnap?.quizHighScore || 0,
-          isGuestTransfer ? prev.quizHighScore : 0
-        ),
-        quizBestStreak: Math.max(
-          serverProg?.quizBestStreak || 0,
-          savedSnap?.quizBestStreak || 0,
-          isGuestTransfer ? prev.quizBestStreak : 0
-        ),
-        quizBestStars: Math.max(
-          serverProg?.quizBestStars || 0,
-          savedSnap?.quizBestStars || 0,
-          isGuestTransfer ? prev.quizBestStars : 0
-        ),
-        totalCorrectAnswers: mergedCorrect,
-        earnedStars: mergedEarned,
-        teacherStars,
-        parentStars,
-        totalStarsEarned: mergedEarned + teacherStars + parentStars,
-        starGifts: Array.isArray(serverProg?.starGifts) ? serverProg.starGifts : [],
-        freeStarCounter:
-          isGuestTransfer && prev.freeStarCounter > 0
-            ? prev.freeStarCounter
-            : savedSnap?.freeStarCounter || 0,
-        gamesPlayed: mergedGames,
-      };
-
-      const shouldResync =
-        mergedEarned > serverEarnedStars ||
-        mergedCorrect > (serverProg?.totalCorrectAnswers || 0) ||
-        mergedCompleted.length > (serverProg?.completedTables?.length || 0) ||
-        mergedVerified.length > (serverProg?.verifiedTables?.length || 0);
-
-      setProgress(nextState);
-      setSessionExpired(false);
-      setHasPendingSync(false);
-
-      if (shouldResync) {
-        void syncToServer(
-          nextState,
-          'Өмнө цуглуулсан од болон явцыг нэгтгэн хадгаллаа ⭐',
-        false
-      );
     }
+
+    const serverMissions: Record<string, number> = {};
+    for (const [mId, c] of Object.entries(serverProg?.missionCompletions || {})) {
+      serverMissions[mId] = Math.max(0, Number(c) || 0);
+    }
+
+    // Load strictly from this student's own server record — never inherit local or another child's progress
+    const nextState: StudentProgress = {
+      ...DEFAULT_PROGRESS,
+      muted: prevMuted,
+      studentId: data.studentId || null,
+      studentToken: data.studentToken || null,
+      studentName: data.name || '',
+      studentCode: data.studentCode || '',
+      studentLogin: data.studentLogin || '',
+      hasStudentPassword: Boolean(data.hasStudentPassword),
+      avatarId: serverProg?.avatarId || 'owl',
+      wishNote: typeof serverProg?.wishNote === 'string' ? serverProg.wishNote : '',
+      completedTables: Array.from(new Set(serverProg?.completedTables || [])).sort(
+        (a, b) => a - b
+      ),
+      verifiedTables: Array.from(
+        new Set(Array.isArray(serverProg?.verifiedTables) ? serverProg.verifiedTables : [])
+      ).sort((a, b) => a - b),
+      tableCorrectCounts: serverTableCounts,
+      missionCompletions: serverMissions,
+      mistakeCounts: serverProg?.mistakeCounts || {},
+      mistakeHistory: serverProg?.mistakeHistory || {},
+      taskMistakeCounts: serverProg?.taskMistakeCounts || {},
+      recentMistakes: Array.isArray(serverProg?.recentMistakes)
+        ? serverProg.recentMistakes
+        : [],
+      assignmentProgress: serverProg?.assignmentProgress || null,
+      activeDays: Array.from(new Set(serverProg?.activeDays || [])).sort().slice(-60),
+      quizHighScore: Math.max(0, serverProg?.quizHighScore || 0),
+      quizBestStreak: Math.max(0, serverProg?.quizBestStreak || 0),
+      quizBestStars: Math.max(0, serverProg?.quizBestStars || 0),
+      totalCorrectAnswers: Math.max(0, serverProg?.totalCorrectAnswers || 0),
+      earnedStars: serverEarnedStars,
+      teacherStars: serverTeacherStars,
+      parentStars: serverParentStars,
+      totalStarsEarned: serverEarnedStars + serverTeacherStars + serverParentStars,
+      starGifts: Array.isArray(serverProg?.starGifts) ? serverProg.starGifts : [],
+      freeStarCounter: 0,
+      gamesPlayed: Math.max(0, serverProg?.gamesPlayed || 0),
+    };
+
+    latestProgressRef.current = nextState;
+    saveStudentSnapshot(nextState, true);
+    setProgress(nextState);
+    setSessionExpired(false);
+    setHasPendingSync(false);
 
     setStudentCodeInput('');
     setIssuedCodesBanner(null);
@@ -642,10 +552,9 @@ export default function App() {
       }
 
       sound.playCorrect();
-      const keepGuestProgress = !progress.studentId;
       const updated: StudentProgress = {
-        ...(keepGuestProgress ? progress : DEFAULT_PROGRESS),
-        muted: progress.muted,
+        ...DEFAULT_PROGRESS,
+        muted: latestProgressRef.current.muted,
         studentId: data.studentId,
         studentToken: data.studentToken,
         studentName: data.name || cleanedName,
@@ -653,6 +562,8 @@ export default function App() {
         studentLogin: data.studentLogin || '',
         hasStudentPassword: false,
       };
+      latestProgressRef.current = updated;
+      saveStudentSnapshot(updated, true);
       setProgress(updated);
       setNameInput('');
       setShowQuickRegister(false);
@@ -673,14 +584,18 @@ export default function App() {
 
   const handleStudentSignOut = () => {
     sound.playPop();
-    if (progress.studentId && progress.studentToken) {
-      saveStudentSnapshot(progress);
-      void syncToServer(progress);
+    const current = latestProgressRef.current;
+    if (current.studentId && current.studentToken) {
+      saveStudentSnapshot(current, true);
+      void syncToServer(current);
     }
-    setProgress((prev) => ({
+    const cleared: StudentProgress = {
       ...DEFAULT_PROGRESS,
-      muted: prev.muted,
-    }));
+      muted: current.muted,
+    };
+    resetProgressStorage();
+    latestProgressRef.current = cleared;
+    setProgress(cleared);
     setIssuedCodesBanner(null);
     setShowQuickRegister(false);
     setAuthError('');
@@ -783,6 +698,9 @@ export default function App() {
       );
 
       setProgress((prev) => {
+        if (!prev.studentId || !prev.studentToken) {
+          return prev;
+        }
         const nextDays = prev.activeDays.includes(today)
           ? prev.activeDays
           : [...prev.activeDays, today].slice(-60);
@@ -1076,6 +994,9 @@ export default function App() {
       if (stars <= 0) return;
       const today = getTodayDateStr();
       setProgress((prev) => {
+        if (!prev.studentId || !prev.studentToken) {
+          return prev;
+        }
         const nextEarned = prev.earnedStars + stars;
         const nextMissions = completedMissionId
           ? {
@@ -1111,6 +1032,9 @@ export default function App() {
       let brokeRecord = false;
       const today = getTodayDateStr();
       setProgress((prev) => {
+        if (!prev.studentId || !prev.studentToken) {
+          return prev;
+        }
         if (result.score > prev.quizHighScore) {
           brokeRecord = true;
         }
@@ -1147,6 +1071,9 @@ export default function App() {
     }) => {
       const today = getTodayDateStr();
       setProgress((prev) => {
+        if (!prev.studentId || !prev.studentToken) {
+          return prev;
+        }
         const nextVerified =
           result.passed && !prev.verifiedTables.includes(result.tableNum)
             ? [...prev.verifiedTables, result.tableNum].sort((a, b) => a - b)
@@ -1699,25 +1626,24 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
-        {/* Actionable prompt when stars are only saved locally (guest or expired session) */}
-        {((!progress.studentId &&
-          (progress.totalStarsEarned > 0 || progress.totalCorrectAnswers > 0)) ||
-          (progress.studentId && sessionExpired)) && (
+        {/* Require student login so every star belongs strictly to the signed-in child */}
+        {(!progress.studentId || (progress.studentId && sessionExpired)) && (
           <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs sm:text-sm font-semibold text-amber-950">
               {sessionExpired
-                ? 'Нэвтрэлт шинэчлэх шаардлагатай боллоо. Цуглуулсан од, дасгалаа багшийн самбарт илгээхийн тулд кодоороо дахин нэвтэрнэ үү (одод тань хадгалагдсан байгаа).'
-                : `Чи одоогоор ${progress.totalStarsEarned} ⭐ (${progress.totalCorrectAnswers} зөв бодлого) цуглуулсан ч нэвтрээгүй тул багшид харагдахгүй байна. Нэр, кодоороо нэвтэрмэгц бүх од багшид хадгалагдана!`}
+                ? 'Нэвтрэлт шинэчлэх шаардлагатай боллоо. Үргэлжлүүлэн од цуглуулахын тулд өөрийн кодоороо дахин нэвтэрнэ үү.'
+                : 'Од болон зөв бодлогоо өөрийн нэр дээр авахын тулд эхлээд өөрийн кодоороо нэвтэрнэ үү. Нэвтрээгүй үед бодсон бодлогын од өөр хүүхэд рүү шилжихгүй, хадгалагдахгүй.'}
             </p>
             <button
               type="button"
               onClick={() => {
                 setIsEditingStudent(true);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
+                window.setTimeout(() => codeInputRef.current?.focus(), 150);
               }}
               className="px-3.5 py-1.5 rounded-xl bg-amber-400 border-b-2 border-amber-600 text-slate-950 font-display font-extrabold text-xs hover:bg-amber-300 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              {sessionExpired ? 'Дахин нэвтрэх' : 'Нэвтэрч хадгалах'}
+              {sessionExpired ? 'Дахин нэвтрэх' : 'Кодоор нэвтрэх'}
             </button>
           </div>
         )}
@@ -2047,7 +1973,7 @@ export default function App() {
 
         {(mode === 'practice' || mode === 'word') && (
           <PracticeMode
-            key={`practice-${mode}-${practiceTargetTable ?? practiceInitialMode ?? 'default'}-${practiceStyleOverride ?? 'std'}`}
+            key={`${progress.studentId || 'guest'}-practice-${mode}-${practiceTargetTable ?? practiceInitialMode ?? 'default'}-${practiceStyleOverride ?? 'std'}`}
             initialTable={practiceTargetTable}
             initialMode={practiceInitialMode}
             initialStyle={mode === 'word' ? 'word' : practiceStyleOverride || 'product'}
@@ -2059,7 +1985,11 @@ export default function App() {
             totalStarsEarned={progress.totalStarsEarned}
             freeStarCounter={progress.freeStarCounter}
             onChangeFreeStarCounter={(nextVal) =>
-              setProgress((prev) => ({ ...prev, freeStarCounter: nextVal }))
+              setProgress((prev) =>
+                prev.studentId && prev.studentToken
+                  ? { ...prev, freeStarCounter: nextVal }
+                  : prev
+              )
             }
             muted={progress.muted}
             onRecordAnswer={handleRecordPracticeAnswer}
@@ -2067,10 +1997,16 @@ export default function App() {
           />
         )}
 
-        {mode === 'games' && <GamesMode onEarnStars={handleEarnStars} />}
+        {mode === 'games' && (
+          <GamesMode
+            key={`${progress.studentId || 'guest'}-games`}
+            onEarnStars={handleEarnStars}
+          />
+        )}
 
         {mode === 'quiz' && (
           <QuizMode
+            key={`${progress.studentId || 'guest'}-quiz`}
             highScore={progress.quizHighScore}
             bestStreak={progress.quizBestStreak}
             onFinishQuiz={handleFinishQuiz}

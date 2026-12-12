@@ -219,6 +219,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [awardStarsCount, setAwardStarsCount] = useState<number>(2);
   const [awardNote, setAwardNote] = useState<string>('');
   const [awardSaving, setAwardSaving] = useState<boolean>(false);
+  const [adjustEarnedInput, setAdjustEarnedInput] = useState<string>('');
+  const [adjustSaving, setAdjustSaving] = useState<boolean>(false);
   const [awardFeedback, setAwardFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -1074,6 +1076,65 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       });
     } finally {
       setCredSaving(false);
+    }
+  };
+
+  const handleSetStudentEarnedStars = async (student: StudentSummary) => {
+    if (!teacherToken) return;
+    const parsed = Number.parseInt(adjustEarnedInput.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50000) {
+      setAwardFeedback({
+        type: 'error',
+        text: '0-ээс дээш зөв бүхэл тоо оруулна уу.',
+      });
+      return;
+    }
+    setAdjustSaving(true);
+    setAwardFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/teacher/students/${encodeURIComponent(student.id)}/set-stars`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${teacherToken}`,
+          },
+          body: JSON.stringify({ earnedStars: parsed }),
+        }
+      );
+      const data = (await res.json()) as {
+        student?: StudentSummary;
+        error?: string;
+      };
+      if (res.status === 401) {
+        onSetTeacherToken(null);
+        setAuthError('Нэвтрэх хугацаа дууссан тул нууц кодоороо дахин нэвтэрнэ үү.');
+        return;
+      }
+      if (!res.ok || !data.student) {
+        setAwardFeedback({
+          type: 'error',
+          text: data.error || 'Од засахад алдаа гарлаа.',
+        });
+        return;
+      }
+      sound.playCorrect();
+      setStudents((prev) =>
+        prev.map((item) => (item.id === student.id ? data.student! : item))
+      );
+      setAdjustEarnedInput(String(data.student.earnedStars ?? parsed));
+      setAwardFeedback({
+        type: 'success',
+        text: `${data.student.name} сурагчийн дасгалын одыг ${parsed} ⭐ болгож заслаа.`,
+      });
+    } catch {
+      setAwardFeedback({
+        type: 'error',
+        text: 'Сервертэй холбогдож чадсангүй.',
+      });
+    } finally {
+      setAdjustSaving(false);
     }
   };
 
@@ -3786,6 +3847,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                         setAwardingStudentId(student.id);
                                         setAwardStarsCount(2);
                                         setAwardNote('');
+                                        setAdjustEarnedInput(
+                                          String(
+                                            student.earnedStars ??
+                                              student.totalStarsEarned
+                                          )
+                                        );
                                         setAwardFeedback(null);
                                       }
                                     }}
@@ -4134,6 +4201,37 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                         {awardSaving
                                           ? 'Өгч байна...'
                                           : `+${awardStarsCount} ⭐ Өгөх`}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="pt-2.5 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-slate-700 tabular-nums">
+                                      🔧 Дасгалын од засах (одоо:{' '}
+                                      {student.earnedStars ?? student.totalStarsEarned} ⭐ ·{' '}
+                                      {student.totalCorrectAnswers} зөв)
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={50000}
+                                        value={adjustEarnedInput}
+                                        onChange={(e) =>
+                                          setAdjustEarnedInput(e.target.value)
+                                        }
+                                        aria-label="Дасгалын од шинэ тоо"
+                                        className="w-20 min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={adjustSaving}
+                                        onClick={() =>
+                                          void handleSetStudentEarnedStars(student)
+                                        }
+                                        className="px-3 min-h-[34px] rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                                      >
+                                        {adjustSaving ? 'Хадгалж...' : 'Тохируулах'}
                                       </button>
                                     </div>
                                   </div>
@@ -4882,6 +4980,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                   setAwardingStudentId(student.id);
                                   setAwardStarsCount(2);
                                   setAwardNote('');
+                                  setAdjustEarnedInput(
+                                    String(
+                                      student.earnedStars ??
+                                        student.totalStarsEarned
+                                    )
+                                  );
                                   setAwardFeedback(null);
                                 }
                               }}
@@ -5208,6 +5312,37 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                   {awardSaving
                                     ? 'Өгч байна...'
                                     : `+${awardStarsCount} ⭐ Өгөх`}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="pt-2.5 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-slate-700 tabular-nums">
+                                🔧 Дасгалын од засах (одоо:{' '}
+                                {student.earnedStars ?? student.totalStarsEarned} ⭐ ·{' '}
+                                {student.totalCorrectAnswers} зөв)
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={50000}
+                                  value={adjustEarnedInput}
+                                  onChange={(e) =>
+                                    setAdjustEarnedInput(e.target.value)
+                                  }
+                                  aria-label="Дасгалын од шинэ тоо"
+                                  className="w-20 min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={adjustSaving}
+                                  onClick={() =>
+                                    void handleSetStudentEarnedStars(student)
+                                  }
+                                  className="px-3 min-h-[34px] rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                                >
+                                  {adjustSaving ? 'Хадгалж...' : 'Тохируулах'}
                                 </button>
                               </div>
                             </div>
