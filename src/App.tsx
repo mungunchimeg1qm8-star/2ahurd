@@ -1823,11 +1823,16 @@ export default function App() {
                     Хамгийн олон одтой сурагчийн нэр оройн од болно! ⭐
                   </div>
                 )}
-                <div className="flex items-center gap-2 text-[11px] text-sky-200 tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-sky-200 tabular-nums">
                   <span>
                     Ангийн зорилго: {effectiveClassStars}/
                     {classOverview?.classStarGoal || 500} ⭐
                   </span>
+                  {effectiveClassStars >= (classOverview?.classStarGoal || 500) && (
+                    <span className="text-emerald-300 font-bold">
+                      · ✓ Зорилго биеллээ!
+                    </span>
+                  )}
                   {wishTreeStudents.length > 1 && (
                     <span>· {wishTreeStudents.length} сурагч одоор гэрэлтэж байна</span>
                   )}

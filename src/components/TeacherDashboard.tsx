@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   X,
   Users,
@@ -38,6 +38,7 @@ import {
   LessonRatingSummary,
   DailyStatEntry,
   calculateDailyStreak,
+  computeFairMaxEarnedStars,
 } from '../utils/storage';
 import { sound } from '../utils/sound';
 import { TeacherDailyCharts } from './TeacherDailyCharts';
@@ -221,6 +222,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [awardSaving, setAwardSaving] = useState<boolean>(false);
   const [adjustEarnedInput, setAdjustEarnedInput] = useState<string>('');
   const [adjustSaving, setAdjustSaving] = useState<boolean>(false);
+  const [rebalancingStars, setRebalancingStars] = useState<boolean>(false);
+  const [rebalanceFeedback, setRebalanceFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [awardFeedback, setAwardFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -1115,9 +1121,80 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       setStudents((prev) =>
         prev.map((item) => (item.id === studentId ? data.student! : item))
       );
+      onRosterUpdated?.();
       return { ok: true, student: data.student };
     } catch {
       return { ok: false, error: 'Сервертэй холбогдож чадсангүй.' };
+    }
+  };
+
+  const inflatedStudents = useMemo(() => {
+    return students
+      .map((s) => {
+        const curEarned = Math.max(0, Math.floor(s.earnedStars ?? s.totalStarsEarned));
+        const fairMax = computeFairMaxEarnedStars(s);
+        const hasZeroWorkDayStars = Object.values(s.dailyStats || {}).some(
+          (d) =>
+            d.correct === 0 &&
+            d.games === 0 &&
+            d.assignmentCorrect === 0 &&
+            d.stars > 0
+        );
+        return {
+          student: s,
+          curEarned,
+          fairMax: Math.min(curEarned, fairMax),
+          needsFix: curEarned > fairMax || hasZeroWorkDayStars,
+        };
+      })
+      .filter((item) => item.needsFix);
+  }, [students]);
+
+  const handleRebalanceInflatedStars = async () => {
+    if (!teacherToken || rebalancingStars) return;
+    setRebalancingStars(true);
+    setRebalanceFeedback(null);
+    try {
+      const res = await fetch('/api/teacher/rebalance-inflated-stars', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${teacherToken}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        fixedCount?: number;
+        students?: StudentSummary[];
+        error?: string;
+      };
+      if (res.status === 401) {
+        onSetTeacherToken(null);
+        setAuthError('Нэвтрэх хугацаа дууссан тул дахин нэвтэрнэ үү.');
+        return;
+      }
+      if (!res.ok || !Array.isArray(data.students)) {
+        setRebalanceFeedback({
+          type: 'error',
+          text: data.error || 'Илүү одыг тэгшлэхэд алдаа гарлаа.',
+        });
+        return;
+      }
+      sound.playCelebrate();
+      setStudents(data.students);
+      onRosterUpdated?.();
+      setRebalanceFeedback({
+        type: 'success',
+        text: `${data.fixedCount || 0} сурагчийн давхардаж орсон одыг бодсон бодлогод нь тааруулан тэгшилж, ангийн нийт одыг шинэчиллээ ✓`,
+      });
+    } catch {
+      setRebalanceFeedback({
+        type: 'error',
+        text: 'Сервертэй холбогдож чадсангүй.',
+      });
+    } finally {
+      setRebalancingStars(false);
     }
   };
 
@@ -2256,6 +2333,55 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setClearMistakesFeedback(null)}
+                  className="text-xs underline cursor-pointer shrink-0"
+                >
+                  Хаах
+                </button>
+              </div>
+            )}
+
+            {storageMode === 'firestore' && inflatedStudents.length > 0 && (
+              <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1.5 min-w-0">
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-950">
+                    ⭐ Өмнөх алдаагаар илүү орсон од илэрлээ ({inflatedStudents.length} сурагч)
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {inflatedStudents.map(({ student, curEarned, fairMax }) => (
+                      <span
+                        key={student.id}
+                        className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-slate-800 tabular-nums"
+                      >
+                        {student.name}: {curEarned} → {fairMax} ⭐
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={rebalancingStars}
+                  onClick={() => void handleRebalanceInflatedStars()}
+                  className="px-4 py-2.5 rounded-xl bg-amber-400 border-b-[3px] border-amber-600 hover:bg-amber-300 text-slate-950 font-display font-extrabold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  {rebalancingStars
+                    ? 'Тэгшилж байна...'
+                    : 'Бүх илүү одыг засах'}
+                </button>
+              </div>
+            )}
+
+            {rebalanceFeedback && (
+              <div
+                className={`rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 border ${
+                  rebalanceFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                <span>{rebalanceFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setRebalanceFeedback(null)}
                   className="text-xs underline cursor-pointer shrink-0"
                 >
                   Хаах

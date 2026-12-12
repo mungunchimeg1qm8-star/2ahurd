@@ -31,6 +31,7 @@ import {
   type LessonRatingSummary,
   type MistakeLogItem,
   type StarGiftItem,
+  computeFairMaxEarnedStars,
   getTodayDateStr,
 } from '../utils/storage';
 
@@ -2467,6 +2468,127 @@ async function handleCloudApi(
         );
         return jsonResponse(
           { error: 'Алдааг цэвэрлэхэд алдаа гарлаа.' },
+          500
+        );
+      }
+    }
+
+    if (pathname === '/api/teacher/rebalance-inflated-stars' && m === 'POST') {
+      const executeRebalance = async () => {
+        const pubList = await readPublicStudents();
+        const updates: Array<{
+          id: string;
+          earnedStars: number;
+          teacherStars: number;
+          parentStars: number;
+          totalStarsEarned: number;
+          dailyStats: Record<string, DailyStatEntry>;
+        }> = [];
+
+        for (const stu of pubList) {
+          const curEarned = Math.max(0, Math.floor(stu.earnedStars || 0));
+          const fairMax = computeFairMaxEarnedStars(stu);
+          const nextDaily = sanitizeDailyStats(stu.dailyStats);
+          let dailyChanged = false;
+
+          for (const [dKey, entry] of Object.entries(nextDaily)) {
+            const dayMax =
+              entry.correct === 0 &&
+              entry.games === 0 &&
+              entry.assignmentCorrect === 0
+                ? 0
+                : Math.ceil(entry.correct / 3) + entry.games * 4 + 3;
+            if (entry.stars > dayMax) {
+              nextDaily[dKey] = { ...entry, stars: dayMax };
+              dailyChanged = true;
+            }
+          }
+
+          const nextEarned = Math.min(curEarned, fairMax);
+          const dayStarSum = Object.values(nextDaily).reduce(
+            (sum, d) => sum + (d.stars || 0),
+            0
+          );
+          if (dayStarSum > nextEarned) {
+            let excess = dayStarSum - nextEarned;
+            for (const dKey of Object.keys(nextDaily).sort().reverse()) {
+              if (excess <= 0) break;
+              const entry = nextDaily[dKey];
+              if (entry.stars > 0) {
+                const trim = Math.min(entry.stars, excess);
+                nextDaily[dKey] = {
+                  ...entry,
+                  stars: Math.max(0, entry.stars - trim),
+                };
+                excess -= trim;
+                dailyChanged = true;
+              }
+            }
+          }
+
+          if (nextEarned !== curEarned || dailyChanged) {
+            const teacherStars = Math.max(0, Math.floor(stu.teacherStars || 0));
+            const parentStars = Math.max(0, Math.floor(stu.parentStars || 0));
+            updates.push({
+              id: stu.id,
+              earnedStars: nextEarned,
+              teacherStars,
+              parentStars,
+              totalStarsEarned: nextEarned + teacherStars + parentStars,
+              dailyStats: nextDaily,
+            });
+          }
+        }
+
+        for (let i = 0; i < updates.length; i += 350) {
+          const chunk = updates.slice(i, i + 350);
+          const batch = writeBatch(db);
+          for (const u of chunk) {
+            batch.update(doc(db, 'students_public', u.id), {
+              earnedStars: u.earnedStars,
+              teacherStars: u.teacherStars,
+              parentStars: u.parentStars,
+              totalStarsEarned: u.totalStarsEarned,
+              dailyStats: u.dailyStats,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        return updates.length;
+      };
+
+      try {
+        let fixedCount: number;
+        try {
+          fixedCount = await executeRebalance();
+        } catch (firstErr) {
+          if (isPermissionError(firstErr) && auth.currentUser) {
+            await auth.currentUser.getIdToken(true);
+            fixedCount = await executeRebalance();
+          } else {
+            throw firstErr;
+          }
+        }
+        const refreshed = await readTeacherData();
+        return jsonResponse({
+          ok: true,
+          fixedCount,
+          students: refreshed.students,
+        });
+      } catch (err) {
+        maybeReportFirestoreError(err, OperationType.UPDATE, 'students_public');
+        if (isPermissionError(err)) {
+          return jsonResponse(
+            {
+              error:
+                'Багшийн Google эрх баталгаажаагүй байна. Багшийн самбараас гараад дахин нэвтэрнэ үү.',
+            },
+            403
+          );
+        }
+        return jsonResponse(
+          { error: 'Илүү одыг тэгшлэхэд алдаа гарлаа.' },
           500
         );
       }

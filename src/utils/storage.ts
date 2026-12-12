@@ -464,3 +464,33 @@ export function resetProgressStorage(): StudentProgress {
   }
   return DEFAULT_PROGRESS;
 }
+
+export function computeFairMaxEarnedStars(student: {
+  totalCorrectAnswers?: number;
+  verifiedTables?: number[];
+  completedTables?: number[];
+  gamesPlayed?: number;
+  missionCompletions?: Record<string, number>;
+}): number {
+  const correct = Math.max(0, Math.floor(student.totalCorrectAnswers || 0));
+  const verified = Array.isArray(student.verifiedTables)
+    ? student.verifiedTables.length
+    : 0;
+  const completed = Array.isArray(student.completedTables)
+    ? student.completedTables.length
+    : 0;
+  const games = Math.max(0, Math.floor(student.gamesPlayed || 0));
+  let missions = 0;
+  for (const v of Object.values(student.missionCompletions || {})) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      missions += Math.floor(v);
+    }
+  }
+  return (
+    Math.ceil(correct / 4) +
+    verified * 2 +
+    completed * 2 +
+    games * 3 +
+    missions * 2
+  );
+}
