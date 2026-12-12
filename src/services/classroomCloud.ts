@@ -1377,11 +1377,10 @@ async function handleCloudApi(
         );
         const nextGames = Math.min(prevGames + 50, targetGames);
 
+        const activeMistakeTotal = sumValues(activeMistakeSource);
+        const wrongChange = activeMistakeTotal - prevMistakeTotal;
         const deltaCorrect = Math.max(0, nextCorrect - prevCorrect);
-        const deltaWrong = Math.max(
-          0,
-          sumValues(activeMistakeSource) - prevMistakeTotal
-        );
+        const deltaWrong = Math.max(0, wrongChange);
         const deltaStars = Math.max(0, nextEarned - prevEarned);
         const deltaGames = Math.max(0, nextGames - prevGames);
         let deltaAssignCorrect = 0;
@@ -1397,9 +1396,10 @@ async function handleCloudApi(
           ...incomingDays,
         ]);
         let nextDaily = sanitizeDailyStats(cur.dailyStats);
+        let dailyWrongCleared = false;
         if (
           deltaCorrect > 0 ||
-          deltaWrong > 0 ||
+          wrongChange !== 0 ||
           deltaStars > 0 ||
           deltaGames > 0 ||
           deltaAssignCorrect > 0
@@ -1411,9 +1411,14 @@ async function handleCloudApi(
             games: 0,
             assignmentCorrect: 0,
           };
+          const nextDayWrong =
+            activeMistakeTotal === 0 && body.mistakeCounts !== undefined
+              ? 0
+              : clampInt(curDay.wrong + wrongChange, 10000);
+          if (nextDayWrong !== curDay.wrong) dailyWrongCleared = true;
           nextDaily[todayKey] = {
             correct: clampInt(curDay.correct + deltaCorrect, 10000),
-            wrong: clampInt(curDay.wrong + deltaWrong, 10000),
+            wrong: nextDayWrong,
             stars: clampInt(curDay.stars + deltaStars, 5000),
             games: clampInt(curDay.games + deltaGames, 2000),
             assignmentCorrect: clampInt(
@@ -1421,6 +1426,14 @@ async function handleCloudApi(
               5000
             ),
           };
+          if (activeMistakeTotal === 0 && body.mistakeCounts !== undefined && prevMistakeTotal > 0) {
+            for (const [dKey, entry] of Object.entries(nextDaily)) {
+              if (entry.wrong > 0) {
+                nextDaily[dKey] = { ...entry, wrong: 0 };
+                dailyWrongCleared = true;
+              }
+            }
+          }
           nextDaily = sanitizeDailyStats(nextDaily);
           daySet.add(todayKey);
         } else if (body.recordActiveToday === true) {
@@ -1493,6 +1506,7 @@ async function handleCloudApi(
         const hasChange =
           deltaCorrect > 0 ||
           deltaWrong > 0 ||
+          dailyWrongCleared ||
           deltaStars > 0 ||
           deltaGames > 0 ||
           deltaAssignCorrect > 0 ||
@@ -1662,7 +1676,10 @@ async function handleCloudApi(
 
   if (pathname === '/api/parent/login' && m === 'POST') {
     const body = parseBody(init);
-    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const code =
+      typeof body.code === 'string'
+        ? body.code.replace(/[\s-]+/g, '').trim()
+        : '';
     const identifier = normalizeLogin(body.identifier || body.login);
     const password =
       typeof body.password === 'string' ? body.password.trim() : '';
@@ -1694,8 +1711,10 @@ async function handleCloudApi(
       if (!stuSnap.exists()) {
         return jsonResponse({ error: 'Сурагчийн бүртгэл олдсонгүй.' }, 404);
       }
+      const issuedToken = `parent:${studentId}`;
       return jsonResponse({
-        parentToken: `parent:${studentId}`,
+        token: issuedToken,
+        parentToken: issuedToken,
         report: toParentReport(
           stuSnap.data() as StudentPublicDoc,
           config.dailyAssignment
@@ -2234,18 +2253,24 @@ async function handleCloudApi(
             Object.keys(s.mistakeHistory || {}).length > 0 ||
             Object.keys(s.taskMistakeCounts || {}).length > 0 ||
             (s.recentMistakes || []).length > 0 ||
-            (s.assignmentProgress?.wrongCount || 0) > 0
+            (s.assignmentProgress?.wrongCount || 0) > 0 ||
+            Object.values(s.dailyStats || {}).some((d) => (d.wrong || 0) > 0)
         );
 
         for (let i = 0; i < toClear.length; i += 350) {
           const chunk = toClear.slice(i, i + 350);
           const batch = writeBatch(db);
           for (const stu of chunk) {
+            const cleanedDaily: Record<string, DailyStatEntry> = {};
+            for (const [dKey, entry] of Object.entries(sanitizeDailyStats(stu.dailyStats))) {
+              cleanedDaily[dKey] = { ...entry, wrong: 0 };
+            }
             const updatePayload: Record<string, unknown> = {
               mistakeCounts: {},
               mistakeHistory: {},
               taskMistakeCounts: {},
               recentMistakes: [],
+              dailyStats: cleanedDaily,
               updatedAt: serverTimestamp(),
             };
             if (stu.assignmentProgress && stu.assignmentProgress.wrongCount > 0) {

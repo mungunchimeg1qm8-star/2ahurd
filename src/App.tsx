@@ -1983,6 +1983,57 @@ export default function App() {
           </button>
         </section>
 
+        {/* Dedicated Missed-Problems Fix Banner for Students */}
+        {(() => {
+          const missedFacts = Object.entries(progress.mistakeCounts)
+            .filter(([, count]) => count > 0)
+            .sort((a, b) => b[1] - a[1]);
+          if (
+            missedFacts.length === 0 ||
+            (mode === 'practice' && practiceInitialMode === 'mistakes')
+          ) {
+            return null;
+          }
+          return (
+            <section
+              aria-label="Алдсан бодлогуудаа засах"
+              className="bg-rose-50 border-2 border-rose-200 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="space-y-1.5 min-w-0">
+                <div className="font-display font-black text-sm sm:text-base text-rose-950 flex items-center gap-1.5 tabular-nums">
+                  <span aria-hidden="true">🛠️</span>
+                  <span>Алдсан бодлого ({missedFacts.length})</span>
+                </div>
+                <p className="text-xs font-semibold text-rose-800">
+                  Эдгээрийг дахиад зөв бодоход алдаа чинь арилж «✓ Алдаагүй» болоод +1 ⭐ авна!
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {missedFacts.slice(0, 10).map(([fact]) => (
+                    <span
+                      key={fact}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-rose-200 text-rose-900 font-display font-black text-xs tabular-nums"
+                    >
+                      {fact.replace('x', ' × ')}
+                    </span>
+                  ))}
+                  {missedFacts.length > 10 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 font-bold text-xs tabular-nums">
+                      +{missedFacts.length - 10}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleStartPracticeSpecial('mistakes')}
+                className="px-4 py-2.5 rounded-xl bg-rose-500 border-b-[3px] border-rose-700 text-white hover:bg-rose-600 font-display font-extrabold text-sm cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
+              >
+                Дахиж бодож засах →
+              </button>
+            </section>
+          );
+        })()}
+
         {mode === 'learn' && (
           <LearnMode
             completedTables={progress.completedTables}

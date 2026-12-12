@@ -96,7 +96,7 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
   parentToken,
   onSetParentToken,
 }) => {
-  const [authTab, setAuthTab] = useState<'password' | 'code'>('password');
+  const [authTab, setAuthTab] = useState<'password' | 'code'>('code');
   const [identifierInput, setIdentifierInput] = useState<string>('');
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [codeInput, setCodeInput] = useState<string>('');
@@ -181,10 +181,12 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
       });
       const data = (await res.json()) as {
         token?: string;
+        parentToken?: string;
         report?: ParentReportData;
         error?: string;
       };
-      if (!res.ok || !data.token || !data.report) {
+      const sessionToken = data.token || data.parentToken;
+      if (!res.ok || !sessionToken || !data.report) {
         setAuthError(
           data.error || 'Утасны дугаар/нэвтрэх нэр эсвэл нууц үг буруу байна.'
         );
@@ -193,7 +195,7 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
       sound.playCorrect();
       setIdentifierInput('');
       setPasswordInput('');
-      onSetParentToken(data.token);
+      onSetParentToken(sessionToken);
       setReport(data.report);
       setIsSettingCreds(false);
       setSetupMsg(null);
@@ -206,7 +208,7 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
 
   const handleParentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = codeInput.trim();
+    const cleaned = codeInput.replace(/[\s-]+/g, '').trim();
     if (!/^\d{4,8}$/.test(cleaned)) {
       setAuthError('Багшаас өгсөн 5 оронтой эцэг эхийн кодоо оруулна уу.');
       return;
@@ -222,18 +224,20 @@ export const ParentReportModal: React.FC<ParentReportModalProps> = ({
       });
       const data = (await res.json()) as {
         token?: string;
+        parentToken?: string;
         report?: ParentReportData;
         error?: string;
       };
-      if (!res.ok || !data.token || !data.report) {
+      const sessionToken = data.token || data.parentToken;
+      if (!res.ok || !sessionToken || !data.report) {
         setAuthError(data.error || 'Эцэг эхийн код буруу байна.');
         return;
       }
       sound.playCorrect();
       setCodeInput('');
-      onSetParentToken(data.token);
+      onSetParentToken(sessionToken);
       setReport(data.report);
-      setIsSettingCreds(!data.report.hasParentPassword);
+      setIsSettingCreds(false);
       setSetupIdentifier(data.report.parentLogin || '');
       setSetupMsg(null);
     } catch {

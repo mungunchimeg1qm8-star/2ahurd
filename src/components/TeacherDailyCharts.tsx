@@ -20,6 +20,7 @@ export interface ChartStudentItem {
   avatarId?: string;
   completedTables: number[];
   tableCorrectCounts: Record<string, number>;
+  mistakeCounts?: Record<string, number>;
   assignmentProgress?: AssignmentProgress | null;
   activeDays?: string[];
   dailyStats?: Record<string, DailyStatEntry>;
@@ -116,6 +117,14 @@ function getStudentStatForDate(
 ): ResolvedStudentDayStat | null {
   const recorded = student.dailyStats?.[dateStr];
   if (recorded) {
+    if (
+      dateStr === todayStr &&
+      student.mistakeCounts !== undefined &&
+      Object.values(student.mistakeCounts).every((v) => !v || v <= 0) &&
+      recorded.wrong > 0
+    ) {
+      return { ...recorded, wrong: 0 };
+    }
     return recorded;
   }
   const markedActive = (student.activeDays || []).includes(dateStr);
@@ -904,7 +913,15 @@ export const TeacherDailyCharts: React.FC<TeacherDailyChartsProps> = ({
                       ) : (
                         <span>
                           {stat.correct} зөв
-                          {stat.wrong > 0 ? ` · ${stat.wrong} алдаа` : ''}
+                          {stat.wrong > 0 ? (
+                            <span className="text-rose-600">
+                              {' '}· {stat.wrong} алдаа
+                            </span>
+                          ) : stat.correct > 0 ? (
+                            <span className="text-emerald-700">
+                              {' '}· ✓ Алдаагүй
+                            </span>
+                          ) : null}
                           {stat.stars > 0 ? ` · +${stat.stars} ⭐` : ''}
                         </span>
                       )}

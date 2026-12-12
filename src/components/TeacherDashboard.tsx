@@ -1306,7 +1306,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       Object.values(s.mistakeHistory || {}).some((v) => v > 0) ||
       Object.values(s.taskMistakeCounts || {}).some((v) => v > 0) ||
       (s.recentMistakes || []).length > 0 ||
-      (s.assignmentProgress?.wrongCount || 0) > 0
+      (s.assignmentProgress?.wrongCount || 0) > 0 ||
+      Object.values(s.dailyStats || {}).some((d) => (d.wrong || 0) > 0)
   );
 
   const handleClearMistakes = async (studentId?: string) => {
