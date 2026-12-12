@@ -1079,8 +1079,49 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     }
   };
 
+  const updateStudentStars = async (
+    studentId: string,
+    opts: { earnedStars?: number; dateStr?: string; dayStars?: number }
+  ): Promise<{ ok: boolean; student?: StudentSummary; error?: string }> => {
+    if (!teacherToken) {
+      return { ok: false, error: 'Багшийн эрхээр нэвтэрнэ үү.' };
+    }
+    try {
+      const res = await fetch(
+        `/api/teacher/students/${encodeURIComponent(studentId)}/set-stars`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${teacherToken}`,
+          },
+          body: JSON.stringify(opts),
+        }
+      );
+      const data = (await res.json()) as {
+        student?: StudentSummary;
+        error?: string;
+      };
+      if (res.status === 401) {
+        onSetTeacherToken(null);
+        const msg = 'Нэвтрэх хугацаа дууссан тул дахин нэвтэрнэ үү.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+      if (!res.ok || !data.student) {
+        return { ok: false, error: data.error || 'Од засахад алдаа гарлаа.' };
+      }
+      sound.playCorrect();
+      setStudents((prev) =>
+        prev.map((item) => (item.id === studentId ? data.student! : item))
+      );
+      return { ok: true, student: data.student };
+    } catch {
+      return { ok: false, error: 'Сервертэй холбогдож чадсангүй.' };
+    }
+  };
+
   const handleSetStudentEarnedStars = async (student: StudentSummary) => {
-    if (!teacherToken) return;
     const parsed = Number.parseInt(adjustEarnedInput.trim(), 10);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50000) {
       setAwardFeedback({
@@ -1091,51 +1132,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     }
     setAdjustSaving(true);
     setAwardFeedback(null);
-    try {
-      const res = await fetch(
-        `/api/teacher/students/${encodeURIComponent(student.id)}/set-stars`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${teacherToken}`,
-          },
-          body: JSON.stringify({ earnedStars: parsed }),
-        }
-      );
-      const data = (await res.json()) as {
-        student?: StudentSummary;
-        error?: string;
-      };
-      if (res.status === 401) {
-        onSetTeacherToken(null);
-        setAuthError('Нэвтрэх хугацаа дууссан тул нууц кодоороо дахин нэвтэрнэ үү.');
-        return;
-      }
-      if (!res.ok || !data.student) {
-        setAwardFeedback({
-          type: 'error',
-          text: data.error || 'Од засахад алдаа гарлаа.',
-        });
-        return;
-      }
-      sound.playCorrect();
-      setStudents((prev) =>
-        prev.map((item) => (item.id === student.id ? data.student! : item))
-      );
-      setAdjustEarnedInput(String(data.student.earnedStars ?? parsed));
-      setAwardFeedback({
-        type: 'success',
-        text: `${data.student.name} сурагчийн дасгалын одыг ${parsed} ⭐ болгож заслаа.`,
-      });
-    } catch {
+    const result = await updateStudentStars(student.id, { earnedStars: parsed });
+    setAdjustSaving(false);
+    if (!result.ok || !result.student) {
       setAwardFeedback({
         type: 'error',
-        text: 'Сервертэй холбогдож чадсангүй.',
+        text: result.error || 'Од засахад алдаа гарлаа.',
       });
-    } finally {
-      setAdjustSaving(false);
+      return;
     }
+    setAdjustEarnedInput(String(result.student.earnedStars ?? parsed));
+    setAwardFeedback({
+      type: 'success',
+      text: `${result.student.name} сурагчийн дасгалын одыг ${parsed} ⭐ болгож заслаа.`,
+    });
   };
 
   const handleAwardStars = async (e: React.FormEvent, studentId: string) => {
@@ -2710,6 +2720,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       students={students}
                       dailyAssignment={currentAssignment}
                       classStarGoal={classStarGoalInput}
+                      onSetStudentStars={updateStudentStars}
                     />
 
                     {/* ALL ASSIGNMENTS OVERVIEW (Daily Homework + 4 Star Missions + Quiz) */}
@@ -4220,6 +4231,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                         onChange={(e) =>
                                           setAdjustEarnedInput(e.target.value)
                                         }
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            void handleSetStudentEarnedStars(student);
+                                          }
+                                        }}
                                         aria-label="Дасгалын од шинэ тоо"
                                         className="w-20 min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none"
                                       />
@@ -5331,6 +5349,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                   onChange={(e) =>
                                     setAdjustEarnedInput(e.target.value)
                                   }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      void handleSetStudentEarnedStars(student);
+                                    }
+                                  }}
                                   aria-label="Дасгалын од шинэ тоо"
                                   className="w-20 min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none"
                                 />

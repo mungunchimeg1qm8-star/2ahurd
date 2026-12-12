@@ -25,6 +25,7 @@ export interface ChartStudentItem {
   activeDays?: string[];
   dailyStats?: Record<string, DailyStatEntry>;
   totalCorrectAnswers: number;
+  earnedStars?: number;
   totalStarsEarned: number;
   gamesPlayed: number;
 }
@@ -33,6 +34,10 @@ interface TeacherDailyChartsProps {
   students: ChartStudentItem[];
   dailyAssignment: DailyAssignment | null;
   classStarGoal: number;
+  onSetStudentStars?: (
+    studentId: string,
+    opts: { earnedStars?: number; dateStr?: string; dayStars?: number }
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type DailyMetric = 'correct' | 'assignmentCorrect' | 'stars' | 'activeCount';
@@ -161,6 +166,7 @@ export const TeacherDailyCharts: React.FC<TeacherDailyChartsProps> = ({
   students,
   dailyAssignment,
   classStarGoal,
+  onSetStudentStars,
 }) => {
   const todayStr = useMemo(() => getTodayDateStr(), []);
   const minDateStr = useMemo(() => shiftDateStr(todayStr, -29), [todayStr]);
@@ -168,6 +174,35 @@ export const TeacherDailyCharts: React.FC<TeacherDailyChartsProps> = ({
   const [rangeDays, setRangeDays] = useState<7 | 14>(7);
   const [metric, setMetric] = useState<DailyMetric>('correct');
   const [showInactiveList, setShowInactiveList] = useState(false);
+  const [editingStarStudentId, setEditingStarStudentId] = useState<string | null>(
+    null
+  );
+  const [editingStarValue, setEditingStarValue] = useState<string>('');
+  const [savingStarEdit, setSavingStarEdit] = useState<boolean>(false);
+  const [starEditError, setStarEditError] = useState<string>('');
+
+  const handleSaveDailyStars = async (studentId: string) => {
+    if (!onSetStudentStars || savingStarEdit) return;
+    const parsed = Number.parseInt(editingStarValue.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5000) {
+      setStarEditError('0–5000 хооронд бүхэл тоо бичнэ үү.');
+      return;
+    }
+    setSavingStarEdit(true);
+    setStarEditError('');
+    const result = await onSetStudentStars(studentId, {
+      dateStr: selectedDate,
+      dayStars: parsed,
+    });
+    setSavingStarEdit(false);
+    if (result.ok) {
+      setEditingStarStudentId(null);
+      setEditingStarValue('');
+      setStarEditError('');
+    } else {
+      setStarEditError(result.error || 'Од засахад алдаа гарлаа.');
+    }
+  };
 
   const assignmentGoal =
     dailyAssignment && dailyAssignment.tables.length > 0
@@ -897,33 +932,101 @@ export const TeacherDailyCharts: React.FC<TeacherDailyChartsProps> = ({
                       </svg>
                     )}
 
-                    <div className="text-[11px] font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                      {stat.activeOnly ? (
-                        <span className="text-sky-700">Идэвхтэй</span>
-                      ) : metric === 'assignmentCorrect' ? (
-                        <span>
-                          {stat.assignmentCorrect}
-                          {assignmentGoal > 0 ? `/${assignmentGoal}` : ''} бодлого
-                          {goalMet ? ' · Бүрэн ✓' : ''}
-                        </span>
-                      ) : metric === 'stars' ? (
-                        <span>
-                          +{stat.stars} ⭐ · {stat.correct} зөв
-                        </span>
+                    <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] font-semibold text-slate-700 tabular-nums">
+                      {editingStarStudentId === student.id ? (
+                        <div className="flex flex-col items-end gap-1">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={5000}
+                              value={editingStarValue}
+                              onChange={(e) => setEditingStarValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSaveDailyStars(student.id);
+                                } else if (e.key === 'Escape') {
+                                  setEditingStarStudentId(null);
+                                  setStarEditError('');
+                                }
+                              }}
+                              aria-label={`${student.name} өдрийн од засах`}
+                              className="w-16 px-2 py-1 rounded-lg border border-amber-400 bg-white text-xs font-extrabold text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none"
+                              autoFocus
+                            />
+                            <span className="text-xs">⭐</span>
+                            <button
+                              type="button"
+                              disabled={savingStarEdit}
+                              onClick={() => void handleSaveDailyStars(student.id)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {savingStarEdit ? '...' : 'Хадгалах'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingStarEdit}
+                              onClick={() => {
+                                setEditingStarStudentId(null);
+                                setStarEditError('');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              Болих
+                            </button>
+                          </div>
+                          {starEditError && (
+                            <span className="text-[11px] font-semibold text-rose-600">
+                              {starEditError}
+                            </span>
+                          )}
+                        </div>
                       ) : (
-                        <span>
-                          {stat.correct} зөв
-                          {stat.wrong > 0 ? (
-                            <span className="text-rose-600">
-                              {' '}· {stat.wrong} алдаа
-                            </span>
-                          ) : stat.correct > 0 ? (
-                            <span className="text-emerald-700">
-                              {' '}· ✓ Алдаагүй
-                            </span>
-                          ) : null}
-                          {stat.stars > 0 ? ` · +${stat.stars} ⭐` : ''}
-                        </span>
+                        <>
+                          <span className="whitespace-nowrap">
+                            {stat.activeOnly ? (
+                              <span className="text-sky-700">Идэвхтэй</span>
+                            ) : metric === 'assignmentCorrect' ? (
+                              <span>
+                                {stat.assignmentCorrect}
+                                {assignmentGoal > 0 ? `/${assignmentGoal}` : ''} бодлого
+                                {goalMet ? ' · Бүрэн ✓' : ''}
+                              </span>
+                            ) : metric === 'stars' ? (
+                              <span>
+                                +{stat.stars} ⭐ · {stat.correct} зөв
+                              </span>
+                            ) : (
+                              <span>
+                                {stat.correct} зөв
+                                {stat.wrong > 0 ? (
+                                  <span className="text-rose-600">
+                                    {' '}· {stat.wrong} алдаа
+                                  </span>
+                                ) : stat.correct > 0 ? (
+                                  <span className="text-emerald-700">
+                                    {' '}· ✓ Алдаагүй
+                                  </span>
+                                ) : null}
+                                {stat.stars > 0 ? ` · +${stat.stars} ⭐` : ''}
+                              </span>
+                            )}
+                          </span>
+                          {onSetStudentStars && stat.stars > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingStarStudentId(student.id);
+                                setEditingStarValue(String(stat.stars));
+                                setStarEditError('');
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
+                            >
+                              Од засах
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>

@@ -2865,6 +2865,77 @@ async function createApp() {
     }
   );
 
+  app.post(
+    '/api/teacher/students/:id/set-stars',
+    requireTeacherAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const studentId = String(req.params.id || '').trim();
+        const store = await readStore();
+        const student = store.students[studentId];
+        if (!student) {
+          res.status(404).json({ error: 'Сурагч олдсонгүй.' });
+          return;
+        }
+        const rawDate =
+          typeof req.body?.dateStr === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(req.body.dateStr)
+            ? req.body.dateStr
+            : new Date().toISOString().slice(0, 10);
+        const hasDay =
+          req.body?.dayStars !== undefined &&
+          Number.isFinite(Number(req.body.dayStars));
+        const hasEarned =
+          req.body?.earnedStars !== undefined &&
+          Number.isFinite(Number(req.body.earnedStars));
+        if (!hasDay && !hasEarned) {
+          res.status(400).json({ error: 'Одны тоо буруу байна.' });
+          return;
+        }
+        const daily = { ...(student.dailyStats || {}) };
+        if (hasDay) {
+          const desiredDay = Math.min(5000, Math.max(0, Math.floor(Number(req.body.dayStars))));
+          const curEntry = daily[rawDate] || {
+            correct: 0,
+            wrong: 0,
+            stars: 0,
+            games: 0,
+            assignmentCorrect: 0,
+          };
+          const diff = desiredDay - curEntry.stars;
+          daily[rawDate] = { ...curEntry, stars: desiredDay };
+          student.earnedStars = Math.min(
+            50000,
+            Math.max(desiredDay, Math.floor((student.earnedStars || 0) + diff))
+          );
+        } else {
+          const desired = Math.min(50000, Math.max(0, Math.floor(Number(req.body.earnedStars))));
+          let toTrim = Math.max(0, (student.earnedStars || 0) - desired);
+          for (const dKey of Object.keys(daily).sort().reverse()) {
+            if (toTrim <= 0) break;
+            const entry = daily[dKey];
+            if (entry && entry.stars > 0) {
+              const trim = Math.min(entry.stars, toTrim);
+              daily[dKey] = { ...entry, stars: Math.max(0, entry.stars - trim) };
+              toTrim -= trim;
+            }
+          }
+          student.earnedStars = desired;
+        }
+        student.dailyStats = daily;
+        student.totalStarsEarned =
+          (student.earnedStars || 0) +
+          (student.teacherStars || 0) +
+          (student.parentStars || 0);
+        student.updatedAt = new Date().toISOString();
+        await writeStore(store);
+        res.json({ student: toTeacherStudentSummary(student) });
+      } catch {
+        res.status(500).json({ error: 'Од шинэчлэхэд алдаа гарлаа.' });
+      }
+    }
+  );
+
   // Protected: Regenerate student & parent access codes for a student
   app.post(
     '/api/teacher/students/:id/regenerate-codes',

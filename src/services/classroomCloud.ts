@@ -2114,43 +2114,89 @@ async function handleCloudApi(
     if (setStarsMatch && m === 'POST') {
       const studentId = decodeURIComponent(setStarsMatch[1]);
       const body = parseBody(init);
-      const desiredEarned = clampInt(body.earnedStars, 50000, 0);
+      const rawDateStr =
+        typeof body.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dateStr)
+          ? body.dateStr
+          : getTodayDateStr();
+      const hasDayStars =
+        body.dayStars !== undefined &&
+        body.dayStars !== null &&
+        Number.isFinite(Number(body.dayStars));
+      const hasEarnedStars =
+        body.earnedStars !== undefined &&
+        body.earnedStars !== null &&
+        Number.isFinite(Number(body.earnedStars));
+      if (!hasDayStars && !hasEarnedStars) {
+        return jsonResponse({ error: 'Одны тоо буруу байна.' }, 400);
+      }
       const stuRef = doc(db, 'students_public', studentId);
-      const todayKey = getTodayDateStr();
-      try {
-        const updatedPub = await runTransaction(db, async (tx) => {
+
+      const executeUpdate = () =>
+        runTransaction(db, async (tx) => {
           const snap = await tx.get(stuRef);
           if (!snap.exists()) return null;
           const cur = snap.data() as StudentPublicDoc;
-          const prevEarned = cur.earnedStars || 0;
-          const removedExcess = Math.max(0, prevEarned - desiredEarned);
-          const nextTotal =
-            desiredEarned + (cur.teacherStars || 0) + (cur.parentStars || 0);
+          const prevEarned = Math.max(0, Math.floor(cur.earnedStars || 0));
           const nextDaily = sanitizeDailyStats(cur.dailyStats);
-          if (removedExcess > 0) {
-            let remainingToTrim = removedExcess;
-            const descDays = Object.keys(nextDaily).sort().reverse();
-            for (const dKey of descDays) {
-              if (remainingToTrim <= 0) break;
-              const entry = nextDaily[dKey];
-              if (entry.stars > 0) {
-                const trim = Math.min(entry.stars, remainingToTrim);
-                nextDaily[dKey] = {
-                  ...entry,
-                  stars: Math.max(0, entry.stars - trim),
-                };
-                remainingToTrim -= trim;
+
+          let desiredEarned: number;
+          if (hasDayStars) {
+            const desiredDay = clampInt(Number(body.dayStars), 5000, 0);
+            const curEntry = nextDaily[rawDateStr] || {
+              correct: 0,
+              wrong: 0,
+              stars: 0,
+              games: 0,
+              assignmentCorrect: 0,
+            };
+            const diff = desiredDay - curEntry.stars;
+            nextDaily[rawDateStr] = {
+              ...curEntry,
+              stars: desiredDay,
+            };
+            desiredEarned = hasEarnedStars
+              ? clampInt(Number(body.earnedStars), 50000, 0)
+              : clampInt(prevEarned + diff, 50000, 0);
+            if (nextDaily[rawDateStr].stars > desiredEarned) {
+              desiredEarned = nextDaily[rawDateStr].stars;
+            }
+          } else {
+            desiredEarned = clampInt(Number(body.earnedStars), 50000, 0);
+            const removedExcess = Math.max(0, prevEarned - desiredEarned);
+            if (removedExcess > 0) {
+              let remainingToTrim = removedExcess;
+              const descDays = Array.from(
+                new Set([rawDateStr, ...Object.keys(nextDaily).sort().reverse()])
+              );
+              for (const dKey of descDays) {
+                if (remainingToTrim <= 0) break;
+                const entry = nextDaily[dKey];
+                if (entry && entry.stars > 0) {
+                  const trim = Math.min(entry.stars, remainingToTrim);
+                  nextDaily[dKey] = {
+                    ...entry,
+                    stars: Math.max(0, entry.stars - trim),
+                  };
+                  remainingToTrim -= trim;
+                }
               }
             }
+            if (nextDaily[rawDateStr] && nextDaily[rawDateStr].stars > desiredEarned) {
+              nextDaily[rawDateStr] = {
+                ...nextDaily[rawDateStr],
+                stars: desiredEarned,
+              };
+            }
           }
-          if (nextDaily[todayKey] && nextDaily[todayKey].stars > desiredEarned) {
-            nextDaily[todayKey] = {
-              ...nextDaily[todayKey],
-              stars: desiredEarned,
-            };
-          }
+
+          const nextTeacher = Math.max(0, Math.floor(cur.teacherStars || 0));
+          const nextParent = Math.max(0, Math.floor(cur.parentStars || 0));
+          const nextTotal = desiredEarned + nextTeacher + nextParent;
+
           tx.update(stuRef, {
             earnedStars: desiredEarned,
+            teacherStars: nextTeacher,
+            parentStars: nextParent,
             totalStarsEarned: nextTotal,
             dailyStats: nextDaily,
             updatedAt: serverTimestamp(),
@@ -2158,11 +2204,26 @@ async function handleCloudApi(
           return {
             ...cur,
             earnedStars: desiredEarned,
+            teacherStars: nextTeacher,
+            parentStars: nextParent,
             totalStarsEarned: nextTotal,
             dailyStats: nextDaily,
           };
         });
-        if (!updatedPub) return jsonResponse({ error: 'Олдсонгүй.' }, 404);
+
+      try {
+        let updatedPub: StudentPublicDoc | null;
+        try {
+          updatedPub = await executeUpdate();
+        } catch (firstErr) {
+          if (isPermissionError(firstErr) && auth.currentUser) {
+            await auth.currentUser.getIdToken(true);
+            updatedPub = await executeUpdate();
+          } else {
+            throw firstErr;
+          }
+        }
+        if (!updatedPub) return jsonResponse({ error: 'Сурагч олдсонгүй.' }, 404);
         const privSnap = await getDoc(doc(db, 'students_private', studentId));
         return jsonResponse({
           student: toTeacherStudent(
@@ -2176,6 +2237,15 @@ async function handleCloudApi(
           OperationType.UPDATE,
           `students_public/${studentId}`
         );
+        if (isPermissionError(err)) {
+          return jsonResponse(
+            {
+              error:
+                'Багшийн Google эрх баталгаажаагүй байна. Багшийн самбараас гараад дахин нэвтэрнэ үү.',
+            },
+            403
+          );
+        }
         return jsonResponse({ error: 'Од шинэчлэхэд алдаа гарлаа.' }, 500);
       }
     }
