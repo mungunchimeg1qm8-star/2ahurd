@@ -438,18 +438,33 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
     }
 
     const factKey = `${problem.a}x${problem.b}`;
-    const updatedMistakesPreview = { ...mistakeCounts };
-    if (wasFirstTry && (updatedMistakesPreview[factKey] || 0) > 0) {
-      updatedMistakesPreview[factKey] = updatedMistakesPreview[factKey] - 1;
-      if (updatedMistakesPreview[factKey] <= 0) {
-        delete updatedMistakesPreview[factKey];
+    const hadMistakeBefore = Object.values(mistakeCounts).some((c) => c > 0);
+    const fixedThisFact = (mistakeCounts[factKey] || 0) > 0;
+    const updatedMistakesPreview: Record<string, number> = {};
+    for (const [k, v] of Object.entries(mistakeCounts)) {
+      if (k !== factKey && v > 0) {
+        updatedMistakesPreview[k] = v;
       }
     }
+    if (filter === 'mistakes' || (fixedThisFact && wasFirstTry)) {
+      const cleanedQueue = retryQueueRef.current.filter(
+        (item) => !(item.a === problem.a && item.b === problem.b)
+      );
+      retryQueueRef.current = cleanedQueue;
+      setRetryQueue(cleanedQueue);
+    }
+    const remainingMistakeCount = Object.keys(updatedMistakesPreview).length;
+    if (fixedThisFact) {
+      setFeedbackText(
+        remainingMistakeCount === 0
+          ? '🎉 Бүх алдаагаа засаж, алдаагүй боллоо!'
+          : `✅ ${problem.a} × ${problem.b} алдаа засагдлаа! (${remainingMistakeCount} алдаа үлдлээ)`
+      );
+    }
     const clearedAllMistakes =
-      wasFirstTry &&
-      filter === 'mistakes' &&
-      Object.keys(updatedMistakesPreview).length === 0 &&
-      retryQueueRef.current.length === 0;
+      hadMistakeBefore &&
+      fixedThisFact &&
+      remainingMistakeCount === 0;
 
     if (activeMission) {
       const nextStep = missionProgress + 1;
@@ -470,11 +485,18 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
       }
     } else if (clearedAllMistakes) {
       sound.playCelebrate();
-      onEarnStars(1, 'Бүх алдсан бодлогоо амжилттай засаж дууслаа');
-      setStarRewardBanner({
-        stars: 1,
-        text: '🎉 Баяр хүргэе! Бүх алдсан бодлогоо амжилттай засаж +1 ⭐ авлаа!',
-      });
+      if (filter === 'mistakes') {
+        onEarnStars(1, 'Бүх алдсан бодлогоо амжилттай засаж дууслаа');
+        setStarRewardBanner({
+          stars: 1,
+          text: '🎉 Алдаагүй боллоо! Бүх алдсан бодлогоо засаж +1 ⭐ авлаа!',
+        });
+      } else {
+        setStarRewardBanner({
+          stars: 0,
+          text: '✅ Алдаагүй боллоо! Алдсан бодлогоо амжилттай заслаа!',
+        });
+      }
     } else {
       const nextFree = freeStarCounter + 1;
       if (nextFree >= 5) {
@@ -781,7 +803,7 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
               </button>
             )}
 
-            {activeMistakeEntries.length > 0 && (
+            {activeMistakeEntries.length > 0 ? (
               <button
                 type="button"
                 onClick={() => handleSelectFilter('mistakes')}
@@ -793,20 +815,74 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
               >
                 🛠️ Алдаагаа засах ({activeMistakeEntries.length})
               </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-3.5 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-display font-extrabold text-xs sm:text-sm whitespace-nowrap shrink-0">
+                ✓ Алдаагүй
+              </span>
             )}
           </div>
+
+          {!activeMission && filter === 'mistakes' && activeMistakeEntries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 bg-rose-50/80 border border-rose-200 rounded-2xl px-3 py-2">
+              <span className="text-xs font-extrabold text-rose-900 mr-1">
+                Засах бодлогууд ({activeMistakeEntries.length}):
+              </span>
+              {activeMistakeEntries.map(([fact]) => {
+                const [aStr, bStr] = fact.split('x');
+                const aNum = Number(aStr);
+                const bNum = Number(bStr);
+                const isCurrent = problem.a === aNum && problem.b === bNum;
+                return (
+                  <button
+                    key={fact}
+                    type="button"
+                    onClick={() => {
+                      if (!(aNum >= 1 && bNum >= 1)) return;
+                      sound.playPop();
+                      if (timeoutRef.current) {
+                        window.clearTimeout(timeoutRef.current);
+                      }
+                      setProblem(
+                        buildProblem([aNum], 'product', undefined, {
+                          a: aNum,
+                          b: bNum,
+                        })
+                      );
+                      setTypedAnswer('');
+                      setStatus('idle');
+                      setFeedbackText('');
+                      setWrongPicks([]);
+                      setHadWrongOnCurrent(false);
+                      setIsCorrectionRetry(true);
+                      setShowVisualHint(false);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-display font-black tabular-nums cursor-pointer transition-colors ${
+                      isCurrent
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-white border border-rose-200 text-rose-800 hover:bg-rose-100'
+                    }`}
+                  >
+                    {aNum} × {bNum}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
             {ALL_TABLES.map((num) => {
               const t = TABLE_THEMES[num];
               const isActive = !activeMission && filter === num;
               const isDone = completedTables.includes(num);
+              const tableMistakeCount = activeMistakeEntries.filter(([k]) =>
+                k.startsWith(`${num}x`)
+              ).length;
               return (
                 <button
                   key={num}
                   type="button"
                   onClick={() => handleSelectFilter(num)}
-                  className={`min-h-[48px] px-2 py-1.5 rounded-2xl font-display font-black text-base tabular-nums transition-all cursor-pointer flex items-center justify-center gap-1 border-b-4 active:translate-y-0.5 ${
+                  className={`relative min-h-[48px] px-2 py-1.5 rounded-2xl font-display font-black text-base tabular-nums transition-all cursor-pointer flex items-center justify-center gap-1 border-b-4 active:translate-y-0.5 ${
                     isActive
                       ? `${t.activeBg} ${t.activeText} border-transparent shadow-sm -translate-y-0.5`
                       : `${t.surfaceBg} ${t.surfaceBorder} text-slate-800 hover:-translate-y-0.5`
@@ -817,6 +893,14 @@ export const PracticeMode: React.FC<PracticeModeProps> = ({
                   </span>
                   <span>{num}</span>
                   {isDone && <span className="text-xs">⭐</span>}
+                  {tableMistakeCount > 0 && (
+                    <span
+                      title={`${tableMistakeCount} алдааг засах`}
+                      className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black leading-[18px] text-center"
+                    >
+                      {tableMistakeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}

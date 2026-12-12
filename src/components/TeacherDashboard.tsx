@@ -296,6 +296,109 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   const shareUrl =
     typeof window !== 'undefined' ? window.location.origin : '';
+  const defaultStudentUrl =
+    typeof window !== 'undefined' &&
+    /^ais-(dev|pre|mob)-/i.test(window.location.hostname)
+      ? 'https://twoahurdmun.onrender.com'
+      : shareUrl;
+  const [printShareUrl, setPrintShareUrl] = useState<string>(defaultStudentUrl);
+
+  const handleDownloadPrintableCardsHtml = () => {
+    const esc = (raw: string) =>
+      raw
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const urlText = esc(printShareUrl.trim() || shareUrl);
+    const cardsHtml = students
+      .map(
+        (s) => `
+      <div class="card">
+        <div class="card-head">
+          <div class="name">🌟 2а анги — ${esc(s.name)}</div>
+          <div class="brand">Хүрдний ертөнц</div>
+        </div>
+        <div class="cols">
+          <div class="box stu">
+            <div class="label">🎒 Сурагч (Нууц код)</div>
+            <div class="code">Код: ${esc(s.studentCode)}</div>
+            ${
+              s.studentLogin
+                ? `<div class="sub">Нэвтрэх нэр: ${esc(s.studentLogin)}</div>`
+                : `<div class="sub">Нэвтрэх нэргүй шууд кодоор орно</div>`
+            }
+          </div>
+          <div class="box par">
+            <div class="label">👨‍👩‍👧 Эцэг эх</div>
+            <div class="code">Код: ${esc(s.parentCode)}</div>
+            ${
+              s.parentLogin
+                ? `<div class="sub">Утас: ${esc(s.parentLogin)}</div>`
+                : `<div class="sub">Эцэг эхийн булангаас орно</div>`
+            }
+          </div>
+        </div>
+        <div class="url">Хаяг: ${urlText}</div>
+      </div>`
+      )
+      .join('\n');
+
+    const html = `<!doctype html>
+<html lang="mn">
+<head>
+  <meta charset="utf-8" />
+  <title>2а ангийн сурагчдын нэвтрэх карт (${students.length})</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; margin: 0; padding: 16px; color: #0f172a; background: #f8fafc; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .bar { max-width: 820px; margin: 0 auto 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 16px; }
+    .bar h1 { font-size: 16px; margin: 0; }
+    .bar button { background: #0284c7; color: #fff; border: none; border-radius: 10px; padding: 10px 18px; font-weight: 700; font-size: 14px; cursor: pointer; }
+    .bar button:hover { background: #0369a1; }
+    .grid { max-width: 820px; margin: 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .card { border: 2px dashed #94a3b8; border-radius: 14px; padding: 12px; background: #fff; break-inside: avoid; page-break-inside: avoid; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 8px; }
+    .name { font-weight: 800; font-size: 14px; }
+    .brand { font-size: 11px; color: #64748b; white-space: nowrap; }
+    .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .box { border-radius: 10px; padding: 8px; border: 1px solid #cbd5e1; }
+    .stu { background: #f0f9ff; border-color: #bae6fd; }
+    .par { background: #fff1f2; border-color: #fecdd3; }
+    .label { font-size: 11px; font-weight: 700; color: #0f172a; }
+    .code { font-size: 15px; font-weight: 900; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .sub { font-size: 10px; color: #475569; margin-top: 2px; word-break: break-word; }
+    .url { font-size: 10px; color: #475569; margin-top: 8px; word-break: break-all; }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .bar { display: none !important; }
+      .grid { max-width: none; gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <h1>🖨️ 2а ангийн сурагч ба эцэг эхийн нэвтрэх карт (${students.length} хүүхэд)</h1>
+    <button type="button" onclick="window.print()">Хэвлэх (Print)</button>
+  </div>
+  <div class="grid">${cardsHtml}
+  </div>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    link.download = `2a-angi-nevtreh-kart-${dateSlug}.html`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const checkStatus = useCallback(async () => {
     try {
@@ -1680,12 +1783,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-3 sm:p-5"
+      className="print-modal-root fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="teacher-dashboard-title"
     >
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 animate-pop">
+      <div className="print-modal-panel bg-white rounded-3xl border border-slate-200 shadow-xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 animate-pop">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 pb-4 mb-5 border-b border-slate-100">
           <div className="flex items-center gap-3">
@@ -1965,6 +2068,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {students.length > 0 && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playPop();
+                        setShowPrintCards(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100 font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Карт хэвлэх</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -2740,9 +2854,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                                 >
                                   ❌ Хийгээгүй: {notDoneCount}
                                 </span>
-                                {card.mistakesCount > 0 && (
+                                {card.mistakesCount > 0 ? (
                                   <span className="text-rose-600">
                                     🎯 {card.mistakesCount} алдаа
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-700">
+                                    ✓ Алдаагүй
                                   </span>
                                 )}
                               </div>
@@ -3102,18 +3220,65 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                             Аль нэг хүрд дээр дарж тухайн хүрдний гүйцэтгэлээр сурагчдыг эрэмбэлэн харна уу.
                           </p>
                         </div>
-                        {selectedTableFilter !== null && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              sound.playPop();
-                              setSelectedTableFilter(null);
-                            }}
-                            className="text-xs font-bold text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
-                          >
-                            Бүх хүрд харах
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {tableStats.every((t) => t.errors === 0) ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-extrabold">
+                              ✓ Анги алдаагүй
+                            </span>
+                          ) : (
+                            storageMode === 'firestore' &&
+                              (confirmClearMistakes ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={clearingMistakes}
+                                    onClick={() => void handleClearMistakes()}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 text-xs font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                                  >
+                                    {clearingMistakes
+                                      ? 'Цэвэрлэж байна...'
+                                      : 'Тийм, бүгдийг цэвэрлэх'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={clearingMistakes}
+                                    onClick={() => setConfirmClearMistakes(false)}
+                                    className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-bold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Болих
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    sound.playPop();
+                                    setConfirmClearMistakes(true);
+                                    setClearMistakesFeedback(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  <Eraser className="w-3.5 h-3.5" />
+                                  <span>
+                                    Алдаа цэвэрлэх (
+                                    {tableStats.reduce((sum, t) => sum + t.errors, 0)})
+                                  </span>
+                                </button>
+                              ))
+                          )}
+                          {selectedTableFilter !== null && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sound.playPop();
+                                setSelectedTableFilter(null);
+                              }}
+                              className="text-xs font-bold text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
+                            >
+                              Бүх хүрд харах
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
@@ -3150,11 +3315,15 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                               <div className="mt-1.5 text-[11px] text-slate-600 tabular-nums">
                                 {t.mastered}/{students.length} цээж · {t.practicing} давт.
                               </div>
-                              {t.errors > 0 && (
+                              {t.errors > 0 ? (
                                 <div className="mt-0.5 text-[10px] font-bold text-rose-600 tabular-nums">
                                   🎯 {t.errors} алдаа
                                 </div>
-                              )}
+                              ) : t.mastered > 0 || t.practicing > 0 ? (
+                                <div className="mt-0.5 text-[10px] font-bold text-emerald-700">
+                                  ✓ Алдаагүй
+                                </div>
+                              ) : null}
                             </button>
                           );
                         })}
@@ -5169,40 +5338,75 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       {/* Printable A4 Student & Parent Login Cards Modal */}
       {showPrintCards && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 sm:p-6"
+          className="print-modal-root fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label="Нэвтрэх карт хэвлэх"
         >
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 space-y-4">
-            <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-              <div>
-                <h3 className="font-display text-xl font-black text-slate-900">
-                  🖨️ Сурагч ба эцэг эхийн нэвтрэх карт ({students.length} хүүхэд)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Хэвлээд хайчлан сурагч бүрт өгөхөд бэлэн A4 загвар
-                </p>
+          <div className="print-modal-panel bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 space-y-4">
+            <div className="no-print space-y-3 pb-3 border-b border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-xl font-black text-slate-900">
+                    🖨️ Сурагч ба эцэг эхийн нэвтрэх карт ({students.length} хүүхэд)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Хэвлээд хайчлан сурагч бүрт өгөхөд бэлэн A4 загвар
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playPop();
+                      handleDownloadPrintableCardsHtml();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 font-display font-extrabold text-sm cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Файл татах (A4)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playPop();
+                      window.print();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 text-white hover:bg-sky-600 font-display font-extrabold text-sm cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Шууд хэвлэх</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrintCards(false)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold text-sm cursor-pointer"
+                  >
+                    Хаах
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.playPop();
-                    window.print();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white hover:bg-sky-600 font-display font-extrabold text-sm cursor-pointer"
+
+              <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <label
+                  htmlFor="print-share-url-input"
+                  className="text-xs font-bold text-slate-700 whitespace-nowrap"
                 >
-                  <Printer className="w-4 h-4" />
-                  <span>Хэвлэх (Print)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPrintCards(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold text-sm cursor-pointer"
-                >
-                  Хаах
-                </button>
+                  Карт дээрх веб хаяг:
+                </label>
+                <input
+                  id="print-share-url-input"
+                  type="text"
+                  value={printShareUrl}
+                  onChange={(e) => setPrintShareUrl(e.target.value)}
+                  placeholder="https://twoahurdmun.onrender.com"
+                  className="flex-1 min-w-[200px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-sky-500 focus:outline-none"
+                />
+                {isEmbeddedFrame() && (
+                  <span className="text-[11px] text-amber-700 font-semibold">
+                    Хэрэв «Шууд хэвлэх» цонх нээгдэхгүй бол ногоон «Файл татах (A4)» товчоор татаад хоёр дарж хэвлэнэ үү.
+                  </span>
+                )}
               </div>
             </div>
 
@@ -5252,7 +5456,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     </div>
                   </div>
                   <div className="text-[10px] text-slate-500 truncate">
-                    Хаяг: {shareUrl}
+                    Хаяг: {printShareUrl.trim() || shareUrl}
                   </div>
                 </div>
               ))}
@@ -5264,12 +5468,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       {/* Printable A4 Class Grade & Progress Report Modal */}
       {showPrintReport && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 sm:p-6"
+          className="print-modal-root fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label="Ангийн дүнгийн тайлан хэвлэх"
         >
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 space-y-4">
+          <div className="print-modal-panel bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto p-5 sm:p-7 space-y-4">
             <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
               <div>
                 <h3 className="font-display text-xl font-black text-slate-900">

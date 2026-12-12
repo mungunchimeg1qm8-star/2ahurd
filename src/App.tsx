@@ -1816,7 +1816,7 @@ export default function App() {
                     </button>
                   )}
                 {Object.values(progress.mistakeCounts).filter((c) => c > 0)
-                  .length > 0 && (
+                  .length > 0 ? (
                   <button
                     type="button"
                     onClick={() => handleStartPracticeSpecial('mistakes')}
@@ -1829,7 +1829,11 @@ export default function App() {
                     }
                     )
                   </button>
-                )}
+                ) : progress.totalCorrectAnswers > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-display font-extrabold text-xs sm:text-sm whitespace-nowrap">
+                    ✓ Алдаагүй
+                  </span>
+                ) : null}
               </div>
             </div>
           )}
