@@ -24,17 +24,17 @@ export const AdventureMap: React.FC<AdventureMapProps> = ({
   const milestones = [
     {
       count: 3,
-      label: '❄️ 3D Сүлд модны цасан гэрэл',
+      label: '❄️ Анхны амжилтын цол',
       unlocked: verifiedCount >= 3,
     },
     {
       count: 6,
-      label: '🎀 3D Сүлд модны алтан хонх',
+      label: '🎀 Алтан хонх цол',
       unlocked: verifiedCount >= 6,
     },
     {
       count: 10,
-      label: '👑 3D Хаан титэм & Өргөмжлөл',
+      label: '👑 Хаан титэм & Өргөмжлөл',
       unlocked: verifiedCount >= 10,
     },
   ];
@@ -49,7 +49,7 @@ export const AdventureMap: React.FC<AdventureMapProps> = ({
               🗺️ 10 Өртөөт Хүрдний Аялал
             </h2>
             <p className="text-sm text-slate-600 mt-1">
-              Өртөө бүрийн <strong>10/10 Шалгалтыг</strong> давж, 3D сүлд модны тусгай чимэглэлүүдийг нээгээрэй!
+              Өртөө бүрийн <strong>10/10 Шалгалтыг</strong> давж, тусгай цол болон өргөмжлөлөө нээгээрэй!
             </p>
           </div>
 

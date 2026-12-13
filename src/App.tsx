@@ -22,7 +22,6 @@ import { GamesMode } from './components/GamesMode';
 import { BadgesModal } from './components/BadgesModal';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import { ParentReportModal } from './components/ParentReportModal';
-import { WishTreeModal, WishTreeStudent } from './components/WishTreeModal';
 import { TableExamModal } from './components/TableExamModal';
 import { LessonRatingCard } from './components/LessonRatingCard';
 import {
@@ -99,7 +98,6 @@ export default function App() {
   });
   const [classOverview, setClassOverview] = useState<ClassOverview | null>(null);
   const [isBadgesOpen, setIsBadgesOpen] = useState<boolean>(false);
-  const [isWishTreeOpen, setIsWishTreeOpen] = useState<boolean>(false);
   const [isTeacherOpen, setIsTeacherOpen] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(TEACHER_REDIRECT_FLAG) === '1';
@@ -1120,66 +1118,14 @@ export default function App() {
     });
   };
 
-  const handleSaveWishNote = useCallback(
-    async (note: string) => {
-      const cleaned = note.replace(/\s+/g, ' ').trim().slice(0, 80);
-      let nextSnapshot: StudentProgress | null = null;
-      setProgress((prev) => {
-        nextSnapshot = {
-          ...prev,
-          wishNote: cleaned,
-        };
-        return nextSnapshot;
-      });
-      if (nextSnapshot) {
-        await syncToServer(
-          nextSnapshot,
-          cleaned ? `🎄 Хүслийн модонд хүсэл үлдээлээ: "${cleaned}"` : ''
-        );
-      }
-    },
-    [syncToServer]
-  );
-
-  const wishTreeStudents: WishTreeStudent[] = (() => {
-    const serverTop = classOverview?.topStudents || [];
-    const byId = new Map<string, WishTreeStudent>();
-    for (const st of serverTop) {
-      byId.set(st.id, st);
-    }
-    if (progress.totalStarsEarned > 0) {
-      const localId = progress.studentId || 'local-student';
-      const existing = byId.get(localId);
-      if (
-        !existing ||
-        progress.totalStarsEarned >= existing.totalStarsEarned
-      ) {
-        byId.set(localId, {
-          id: localId,
-          name: progress.studentName || 'Чи',
-          avatarId: progress.avatarId,
-          totalStarsEarned: progress.totalStarsEarned,
-          completedCount: progress.completedTables.length,
-          wishNote: progress.wishNote || existing?.wishNote || '',
-        });
-      }
-    }
-    return Array.from(byId.values()).sort((a, b) =>
-      b.totalStarsEarned !== a.totalStarsEarned
-        ? b.totalStarsEarned - a.totalStarsEarned
-        : b.completedCount - a.completedCount
-    );
-  })();
-  const wishTreeTopper = wishTreeStudents[0] || null;
   const effectiveClassStars = Math.max(
     classOverview?.classTotalStars || 0,
-    wishTreeStudents.reduce((sum, s) => sum + s.totalStarsEarned, 0)
+    progress.totalStarsEarned || 0
   );
-  const { targetGoal: effectiveStarGoal, achievedMilestone } =
-    computeEffectiveClassStarGoal(
-      effectiveClassStars,
-      classOverview?.classStarGoal || 500
-    );
+  const { targetGoal: effectiveStarGoal } = computeEffectiveClassStarGoal(
+    effectiveClassStars,
+    classOverview?.classStarGoal || 500
+  );
   const hasLeftHomeCard = Boolean(
     (classOverview?.dailyAssignment &&
       classOverview.dailyAssignment.tables.length > 0) ||
@@ -1251,18 +1197,6 @@ export default function App() {
               >
                 <Users className="w-4 h-4 text-sky-600 shrink-0" />
                 <span>Багшийн самбар</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  sound.playPop();
-                  setIsWishTreeOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-300 border-b-[3px] text-emerald-950 hover:bg-emerald-100 font-display font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 active:translate-y-0.5"
-              >
-                <span aria-hidden="true">🎄</span>
-                <span>Хүслийн мод</span>
               </button>
 
               <button
@@ -1686,11 +1620,10 @@ export default function App() {
           );
         })()}
 
-        {/* Daily Assignment, Tricky Facts & Wish Tree Star Spotlight Strip */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          {/* Daily Homework & Mistake Quick Launch */}
-          {hasLeftHomeCard && (
-            <div className="lg:col-span-6 bg-white/95 border-2 border-sky-100 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+        {/* Daily Assignment & Mistake Quick Launch */}
+        {hasLeftHomeCard && (
+          <section className="grid grid-cols-1 gap-3">
+            <div className="bg-white/95 border-2 border-sky-100 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1 min-w-0">
                 {classOverview?.dailyAssignment &&
                 classOverview.dailyAssignment.tables.length > 0 ? (
@@ -1768,95 +1701,8 @@ export default function App() {
                 ) : null}
               </div>
             </div>
-          )}
-
-          {/* Wish Christmas Tree Topper Spotlight & Class Goal */}
-          <div
-            className={`${
-              hasLeftHomeCard ? 'lg:col-span-6' : 'lg:col-span-12'
-            } bg-gradient-to-r from-[#0F2447] via-[#15315E] to-[#1A3B6E] border-2 border-slate-800 rounded-2xl p-3.5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              {/* Miniature Festive Tree with Glowing Star Topper */}
-              <button
-                type="button"
-                onClick={() => {
-                  sound.playCelebrate();
-                  setIsWishTreeOpen(true);
-                }}
-                aria-label="Хүслийн сүлд мод харах"
-                className="w-14 h-16 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0 hover:bg-white/15 transition-colors cursor-pointer"
-              >
-                <svg viewBox="0 0 64 72" className="w-12 h-14">
-                  <polygon
-                    points="32,20 12,44 52,44"
-                    fill="#16A34A"
-                  />
-                  <polygon
-                    points="32,32 8,58 56,58"
-                    fill="#15803D"
-                  />
-                  <rect x="27" y="58" width="10" height="10" rx="2" fill="#92400E" />
-                  <polygon
-                    points="32,3 35,11 44,12 37,18 39,26 32,22 25,26 27,18 20,12 29,11"
-                    fill="#FBBF24"
-                    stroke="#FEF3C7"
-                    strokeWidth="1.5"
-                  />
-                  <circle cx="24" cy="40" r="2.3" fill="#FB7185" />
-                  <circle cx="40" cy="42" r="2.3" fill="#38BDF8" />
-                  <circle cx="20" cy="52" r="2.5" fill="#FDE047" />
-                  <circle cx="33" cy="50" r="2.5" fill="#A855F7" />
-                  <circle cx="45" cy="53" r="2.5" fill="#34D399" />
-                </svg>
-              </button>
-
-              <div className="min-w-0 space-y-1 flex-1">
-                <div className="text-[11px] font-bold text-amber-200 tracking-wide">
-                  🎄 ХҮСЛИЙН СҮЛД МОДНЫ ОРОЙН ОД
-                </div>
-                {wishTreeTopper ? (
-                  <div className="font-display font-black text-sm sm:text-base text-white flex flex-wrap items-center gap-1.5">
-                    <span className="text-amber-300">🌟</span>
-                    <span>{getAvatarById(wishTreeTopper.avatarId).emoji}</span>
-                    <span className="truncate">{wishTreeTopper.name}</span>
-                    <span className="text-amber-300 tabular-nums text-xs sm:text-sm font-extrabold">
-                      · {wishTreeTopper.totalStarsEarned} ⭐
-                    </span>
-                  </div>
-                ) : (
-                  <div className="font-display font-bold text-xs sm:text-sm text-sky-100">
-                    Хамгийн олон одтой сурагчийн нэр оройн од болно! ⭐
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-sky-200 tabular-nums">
-                  <span>
-                    Ангийн зорилго: {effectiveClassStars}/{effectiveStarGoal} ⭐
-                  </span>
-                  {achievedMilestone !== null && (
-                    <span className="text-emerald-300 font-bold">
-                      · ✓ {achievedMilestone} ⭐ биелсэн!
-                    </span>
-                  )}
-                  {wishTreeStudents.length > 1 && (
-                    <span>· {wishTreeStudents.length} сурагч одоор гэрэлтэж байна</span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                sound.playCelebrate();
-                setIsWishTreeOpen(true);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-amber-400 border-b-[3px] border-amber-600 text-slate-950 hover:bg-amber-300 font-display font-extrabold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Мод харах 🎄
-            </button>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Quick Daily Warmup, Voice Drill, Division & Missing-Number Shortcuts */}
         <section
@@ -2155,21 +2001,6 @@ export default function App() {
         teacherToken={teacherToken}
         onSetTeacherToken={setTeacherToken}
         onRosterUpdated={fetchClassOverview}
-      />
-
-      {/* Wish Christmas Tree Modal */}
-      <WishTreeModal
-        isOpen={isWishTreeOpen}
-        onClose={() => setIsWishTreeOpen(false)}
-        students={wishTreeStudents}
-        classTotalStars={effectiveClassStars}
-        classStarGoal={effectiveStarGoal}
-        currentStudentId={progress.studentId || (progress.totalStarsEarned > 0 ? 'local-student' : null)}
-        currentStudentName={progress.studentName}
-        currentStudentStars={progress.totalStarsEarned}
-        currentWishNote={progress.wishNote || ''}
-        verifiedTablesCount={progress.verifiedTables.length}
-        onSaveWishNote={handleSaveWishNote}
       />
 
       {/* Parent Progress Report Modal */}

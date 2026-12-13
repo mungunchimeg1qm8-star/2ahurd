@@ -441,14 +441,14 @@ export const ADVENTURE_STATIONS: Array<{
 }> = [
   { table: 1, name: 'Одны гараа' },
   { table: 2, name: 'Алимны цэцэрлэг' },
-  { table: 3, name: 'Жимстэй нуга', milestoneReward: '❄️ 3 өртөө: 3D Сүлд модны цасан гэрэл' },
+  { table: 3, name: 'Жимстэй нуга', milestoneReward: '❄️ 3 өртөө: Анхны амжилтын цол' },
   { table: 4, name: 'Дэгдээхэйн хотхон' },
   { table: 5, name: 'Цэцэгт хөндий' },
-  { table: 6, name: 'Зөгийн үүр', milestoneReward: '🎀 6 өртөө: 3D Сүлд модны алтан хонх' },
+  { table: 6, name: 'Зөгийн үүр', milestoneReward: '🎀 6 өртөө: Алтан хонх цол' },
   { table: 7, name: 'Эрвээхэйн ой' },
   { table: 8, name: 'Мэлхийн нуур' },
   { table: 9, name: 'Сансрын буудал' },
-  { table: 10, name: 'Аваргын ордон', milestoneReward: '👑 10 өртөө: 3D Хаан титэм & Өргөмжлөл' },
+  { table: 10, name: 'Аваргын ордон', milestoneReward: '👑 10 өртөө: Хаан титэм & Өргөмжлөл' },
 ];
 
 export function pickWordProblemTemplate(
